@@ -28,19 +28,35 @@ IClipboard::unmarshall(IClipboard* clipboard, const String& data, Time time)
 {
     assert(clipboard != NULL);
 
+    // every field below comes straight off the wire, so each one is checked
+    // against the real end of the buffer before it is read.  without that, a
+    // peer can set numFormats and size to arbitrary values and walk `index`
+    // past the end of `data`: String(index, size) then copies adjacent heap
+    // memory into the clipboard, which the server forwards to every other
+    // connected screen.
     const char* index = data.data();
+    const char* const end = index + data.size();
+
+    auto remaining = [&]() -> size_t { return static_cast<size_t>(end - index); };
 
     if (clipboard->open(time)) {
         // clear existing data
         clipboard->empty();
 
         // read the number of formats
+        if (remaining() < 4) {
+            clipboard->close();
+            return;
+        }
         const UInt32 numFormats = readUInt32(index);
         index += 4;
 
         // read each format
         for (UInt32 i = 0; i < numFormats; ++i) {
-            // get the format id
+            // the format id and the size that follows it
+            if (remaining() < 8) {
+                break;
+            }
             IClipboard::EFormat format =
                 static_cast<IClipboard::EFormat>(readUInt32(index));
             index += 4;
@@ -48,6 +64,13 @@ IClipboard::unmarshall(IClipboard* clipboard, const String& data, Time time)
             // get the size of the format data
             UInt32 size = readUInt32(index);
             index += 4;
+
+            if (size > remaining()) {
+                // the declared size runs past the data we actually have, so
+                // the message is either truncated or hostile.  either way
+                // there is nothing further worth parsing.
+                break;
+            }
 
             // save the data if it's a known format.  if either the client
             // or server supports more clipboard formats than the other

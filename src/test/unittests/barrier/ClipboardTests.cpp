@@ -402,3 +402,142 @@ TEST(ClipboardTests, copy_withSingleText_clipboardsAreEqual)
     String actual = clipboard2.get(Clipboard::kText);
     EXPECT_EQ("barrier rocks!", actual);
 }
+
+//
+// Regression tests for the bounds checks in IClipboard::unmarshall.
+//
+// Every field in the marshalled clipboard format is attacker-controlled: it
+// arrives inside a kMsgDClipboard message from a peer. Before these checks
+// existed, a declared format count or payload size larger than the buffer made
+// unmarshall() read past the end of the data and copy adjacent heap memory into
+// the clipboard, which the server then forwarded to every other screen.
+//
+// Run these under a sanitizer build to see the original defect: without the
+// bounds checks they are heap-buffer-overflow reads, not merely wrong answers.
+//
+
+namespace {
+
+// Appends a 4-byte big-endian integer, matching IClipboard::writeUInt32.
+void append_u32(String& out, UInt32 value)
+{
+    out += static_cast<char>((value >> 24) & 0xff);
+    out += static_cast<char>((value >> 16) & 0xff);
+    out += static_cast<char>((value >>  8) & 0xff);
+    out += static_cast<char>( value        & 0xff);
+}
+
+} // namespace
+
+TEST(ClipboardTests, unmarshall_dataTooShortForFormatCount_doesNotRead)
+{
+    Clipboard clipboard;
+    // Fewer than the four bytes the format count needs.
+    IClipboard::unmarshall(&clipboard, String("\x00\x00", 2), 0);
+
+    clipboard.open(0);
+    EXPECT_FALSE(clipboard.has(IClipboard::kText));
+    clipboard.close();
+}
+
+TEST(ClipboardTests, unmarshall_emptyData_doesNotRead)
+{
+    Clipboard clipboard;
+    IClipboard::unmarshall(&clipboard, String(), 0);
+
+    clipboard.open(0);
+    EXPECT_FALSE(clipboard.has(IClipboard::kText));
+    clipboard.close();
+}
+
+TEST(ClipboardTests, unmarshall_formatCountLargerThanData_stopsAtEnd)
+{
+    // Claims a billion formats but supplies one, then nothing.
+    String data;
+    append_u32(data, 1000000000);
+    append_u32(data, IClipboard::kText);
+    append_u32(data, 5);
+    data += "hello";
+
+    Clipboard clipboard;
+    IClipboard::unmarshall(&clipboard, data, 0);
+
+    clipboard.open(0);
+    EXPECT_TRUE(clipboard.has(IClipboard::kText));
+    EXPECT_EQ("hello", clipboard.get(IClipboard::kText));
+    clipboard.close();
+}
+
+TEST(ClipboardTests, unmarshall_sizeLargerThanData_isRejected)
+{
+    // Declares a 64 KiB payload but supplies four bytes. Copying the declared
+    // length would read well past the end of the buffer.
+    String data;
+    append_u32(data, 1);
+    append_u32(data, IClipboard::kText);
+    append_u32(data, 65536);
+    data += "abcd";
+
+    Clipboard clipboard;
+    IClipboard::unmarshall(&clipboard, data, 0);
+
+    clipboard.open(0);
+    EXPECT_FALSE(clipboard.has(IClipboard::kText));
+    clipboard.close();
+}
+
+TEST(ClipboardTests, unmarshall_sizeNearUInt32Max_isRejected)
+{
+    // The pathological case: a size that would overflow index + size.
+    String data;
+    append_u32(data, 1);
+    append_u32(data, IClipboard::kText);
+    append_u32(data, 0xffffffffu);
+    data += "x";
+
+    Clipboard clipboard;
+    IClipboard::unmarshall(&clipboard, data, 0);
+
+    clipboard.open(0);
+    EXPECT_FALSE(clipboard.has(IClipboard::kText));
+    clipboard.close();
+}
+
+TEST(ClipboardTests, unmarshall_truncatedAfterFirstFormat_keepsWhatItRead)
+{
+    // Two formats declared; the second is cut off mid-header. The first must
+    // survive and the second must be dropped rather than read past the end.
+    String data;
+    append_u32(data, 2);
+    append_u32(data, IClipboard::kText);
+    append_u32(data, 3);
+    data += "abc";
+    append_u32(data, IClipboard::kHTML);
+    data += "\x00\x00";  // truncated size field
+
+    Clipboard clipboard;
+    IClipboard::unmarshall(&clipboard, data, 0);
+
+    clipboard.open(0);
+    EXPECT_TRUE(clipboard.has(IClipboard::kText));
+    EXPECT_EQ("abc", clipboard.get(IClipboard::kText));
+    EXPECT_FALSE(clipboard.has(IClipboard::kHTML));
+    clipboard.close();
+}
+
+TEST(ClipboardTests, unmarshall_roundTripsWhatMarshallProduces)
+{
+    Clipboard source;
+    source.open(0);
+    source.add(IClipboard::kText, "round trip");
+    source.add(IClipboard::kHTML, "<b>round trip</b>");
+    source.close();
+
+    Clipboard target;
+    IClipboard::unmarshall(&target, IClipboard::marshall(&source), 0);
+
+    target.open(0);
+    EXPECT_EQ("round trip", target.get(IClipboard::kText));
+    EXPECT_EQ("<b>round trip</b>", target.get(IClipboard::kHTML));
+    target.close();
+}
