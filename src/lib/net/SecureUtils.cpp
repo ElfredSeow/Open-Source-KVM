@@ -56,6 +56,13 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+#include <mutex>
 #include <stdexcept>
 
 #if SYSAPI_WIN32
@@ -157,6 +164,20 @@ FingerprintData get_pem_file_cert_fingerprint(const std::string& path, Fingerpri
     return get_ssl_cert_fingerprint(cert, type);
 }
 
+namespace {
+
+//! Process id, for a temporary filename no other process will pick.
+long current_process_id()
+{
+#ifdef _WIN32
+    return static_cast<long>(::_getpid());
+#else
+    return static_cast<long>(::getpid());
+#endif
+}
+
+} // namespace
+
 bool is_certificate_valid(const barrier::fs::path& path)
 {
     auto* fp = fopen_utf8_path(path, "r");
@@ -194,9 +215,23 @@ bool ensure_ssl_certificate(const barrier::fs::path& path)
         return false;
     }
 
+    // Serialises the check-then-act below. Both the listen socket's accept path
+    // and the client's connect path call this, on different threads, and
+    // without the lock two of them could each see no certificate and each start
+    // writing one to the same file.
+    static std::mutex generate_mutex;
+    std::lock_guard<std::mutex> lock{generate_mutex};
+
     if (fs::is_regular_file(path) && is_certificate_valid(path)) {
         return true;
     }
+
+    // A mutex only covers this process. barriers and barrierc share a profile
+    // directory and can be started together, so the certificate is written to a
+    // private temporary file and moved into place: a rename within a directory
+    // is atomic, so a concurrent reader sees either the old file or the new
+    // one, never a half-written PEM.
+    const auto temp_path = fs::path{path}.concat(".tmp." + std::to_string(current_process_id()));
 
     try {
         auto dir = path.parent_path();
@@ -205,9 +240,12 @@ bool ensure_ssl_certificate(const barrier::fs::path& path)
         }
 
         LOG((CLOG_NOTE "generating ssl certificate: %s", path.u8string().c_str()));
-        generate_pem_self_signed_cert(path.u8string());
+        generate_pem_self_signed_cert(temp_path.u8string());
+        fs::rename(temp_path, path);
     } catch (const std::exception& e) {
         LOG((CLOG_ERR "could not generate ssl certificate: %s", e.what()));
+        std::error_code ignored;
+        fs::remove(temp_path, ignored);
         return false;
     }
 

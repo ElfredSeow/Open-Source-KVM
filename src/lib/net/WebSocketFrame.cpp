@@ -179,6 +179,11 @@ bool FrameParser::parse_available(std::vector<Message>& out)
             if (payload_len > 125) {
                 return fail(CloseCode::ProtocolError, "oversized control frame");
             }
+            // Section 5.5.1: a Close body is either empty or begins with a
+            // two-byte status code. A single byte is neither.
+            if (opcode == Opcode::Close && payload_len == 1) {
+                return fail(CloseCode::ProtocolError, "close frame with a one-byte body");
+            }
         }
 
         if (masked != expect_masked_) {
@@ -233,6 +238,18 @@ bool FrameParser::parse_available(std::vector<Message>& out)
         }
 
         if (is_control(opcode)) {
+            if (opcode == Opcode::Close && payload_len >= 2) {
+                // Section 7.4.1: these codes describe how a connection ended
+                // and are never legal on the wire.
+                const UInt16 status =
+                    static_cast<UInt16>((static_cast<UInt16>(payload[0]) << 8) | payload[1]);
+                const bool reserved = status < 1000 || status == 1004 || status == 1005 ||
+                                      status == 1006 || status == 1015 ||
+                                      (status >= 1016 && status <= 2999);
+                if (reserved) {
+                    return fail(CloseCode::ProtocolError, "close frame with a reserved status code");
+                }
+            }
             Message msg;
             msg.opcode = opcode;
             msg.payload.assign(payload, payload + payload_len);
