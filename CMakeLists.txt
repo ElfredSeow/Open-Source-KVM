@@ -139,7 +139,21 @@ if (UNIX)
     endif()
 
     if (APPLE)
-        set (CMAKE_CXX_FLAGS "--sysroot ${CMAKE_OSX_SYSROOT} ${CMAKE_CXX_FLAGS} -DGTEST_USE_OWN_TR1_TUPLE=1")
+        # Only pass --sysroot when there is one to pass. CMAKE_OSX_SYSROOT is
+        # empty in a plain configure on current macOS, and "--sysroot" followed
+        # by nothing swallows the next argument instead, leaving the link with
+        # no sysroot at all: "ld: library 'c++' not found". CMake already
+        # applies CMAKE_OSX_SYSROOT itself when it is set, so this is belt and
+        # braces rather than the mechanism.
+        if (CMAKE_OSX_SYSROOT)
+            set (CMAKE_CXX_FLAGS "--sysroot ${CMAKE_OSX_SYSROOT} ${CMAKE_CXX_FLAGS}")
+        endif()
+
+        # gtest 1.14 has its own tuple handling; the old opt-in is only needed
+        # by the 1.6 copy this project used to vendor.
+        if (NOT BARRIER_USE_EXTERNAL_GTEST AND EXISTS "${CMAKE_SOURCE_DIR}/ext/gtest")
+            set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DGTEST_USE_OWN_TR1_TUPLE=1")
+        endif()
 
         find_library (lib_ScreenSaver ScreenSaver)
         find_library (lib_IOKit IOKit)
@@ -291,6 +305,11 @@ elseif (${CMAKE_SYSTEM_NAME} MATCHES "Windows")
     list (APPEND libs Wtsapi32 Userenv Wininet comsuppw Shlwapi)
 
     add_definitions (
+        # windows.h defines max and min as macros, which breaks any std::max or
+        # std::min written without parentheses -- create_fingerprint_randomart
+        # in SecureUtils.cpp among them. The macros are a compatibility relic
+        # and nothing here wants them.
+        /DNOMINMAX
         /DSYSAPI_WIN32=1
         /DWINAPI_MSWINDOWS=1
         /D_SILENCE_TR1_NAMESPACE_DEPRECATION_WARNING=1  # tr1 is used from gtest and gmock

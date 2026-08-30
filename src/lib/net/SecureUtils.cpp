@@ -245,7 +245,14 @@ void generate_pem_self_signed_cert(const std::string& path)
     X509_gmtime_adj(X509_get_notAfter(cert), expiration_days * 24 * 3600);
     X509_set_pubkey(cert, private_key);
 
-    auto* name = X509_get_subject_name(cert);
+    // OpenSSL versions disagree about the return type: 3.0 declares
+    // X509_NAME *X509_get_subject_name(const X509 *), while later releases
+    // return a const pointer and add X509_getm_subject_name for the mutable
+    // case, which 3.0 does not have. Casting away the const covers both, and
+    // is honest here: `cert` was created a few lines up and is ours to modify.
+    // It only started mattering once Windows stopped linking the vendored
+    // OpenSSL 1.0.2, where no const overload existed.
+    auto* name = const_cast<X509_NAME*>(X509_get_subject_name(cert));
     X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
                                reinterpret_cast<const unsigned char *>("Barrier"), -1, -1, 0);
     X509_set_issuer_name(cert, name);

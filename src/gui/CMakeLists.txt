@@ -131,7 +131,11 @@ add_executable (barrier WIN32
 
 include_directories (./src)
 
-target_link_libraries(barrier net base io Qt5::Core Qt5::Widgets Qt5::Network ${OPENSSL_LIBS})
+# `arch` is here because base's log outputters call Arch::getInstance(), and
+# anything in net that logs -- ensure_ssl_certificate(), for one -- drags them
+# in. Static archives are resolved left to right, so arch must follow the
+# libraries that reference it.
+target_link_libraries(barrier net base io arch mt Qt5::Core Qt5::Widgets Qt5::Network ${OPENSSL_LIBS})
 target_compile_definitions (barrier PRIVATE -DBARRIER_VERSION_STAGE="${BARRIER_VERSION_STAGE}")
 target_compile_definitions (barrier PRIVATE -DBARRIER_REVISION="${BARRIER_REVISION}")
 
