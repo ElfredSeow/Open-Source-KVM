@@ -1,0 +1,4 @@
+Fixed an out-of-bounds heap read in clipboard unmarshalling. A peer could set
+the format count and per-format sizes in a clipboard message to values larger
+than the data it sent, causing adjacent heap memory to be copied into the
+clipboard and, on a server, forwarded to every other connected screen.

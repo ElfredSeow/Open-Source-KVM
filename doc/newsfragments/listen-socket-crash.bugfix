@@ -1,0 +1,3 @@
+The server no longer crashes when it cannot create its listen socket. A failure
+such as an unavailable address family now reports a clear error instead of
+segfaulting on an uninitialised pointer.

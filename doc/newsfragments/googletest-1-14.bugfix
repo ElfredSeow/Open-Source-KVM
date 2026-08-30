@@ -1,0 +1,3 @@
+The bundled Google Test and Google Mock copies from 2011 have been replaced with
+googletest 1.14, which fixes the test suite segfaulting when built in a release
+configuration with a current compiler.
