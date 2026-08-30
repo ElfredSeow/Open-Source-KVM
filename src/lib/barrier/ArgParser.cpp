@@ -67,6 +67,20 @@ ArgParser::parseServerArgs(ServerArgs& args, int argc, const char* const* argv)
         }
         else if (isArg(i, argc, argv, nullptr, "--disable-client-cert-checking")) {
             args.check_client_certificates = false;
+        }
+        else if (isArg(i, argc, argv, NULL, "--ws-listen", 1)) {
+            // enable the browser-facing WebSocket listener
+            args.ws_listen_address = argv[++i];
+        }
+        else if (isArg(i, argc, argv, NULL, "--ws-allow-origin", 1)) {
+            // may be repeated to allow several origins
+            args.ws_allowed_origins.push_back(argv[++i]);
+        }
+        else if (isArg(i, argc, argv, NULL, "--ws-token", 1)) {
+            args.ws_token = argv[++i];
+        }
+        else if (isArg(i, argc, argv, NULL, "--ws-no-token")) {
+            args.ws_allow_no_token = true;
         } else {
             LOG((CLOG_PRINT "%s: unrecognized option `%s'" BYE, args.m_exename.c_str(), argv[i], args.m_exename.c_str()));
             return false;

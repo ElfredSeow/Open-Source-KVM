@@ -86,6 +86,13 @@ protected:
     void                sendEvent(Event::Type);
     void                discardWrittenData(int bytesWrote);
 
+    // Servicing entry points are protected rather than private so a subclass
+    // that needs a differently-shaped multiplexer job -- WebSocketSocket, which
+    // wants read-only interest until its HTTP upgrade completes -- can build
+    // one without duplicating the read/write dispatch and its error handling.
+    MultiplexerJobStatus serviceConnecting(ISocketMultiplexerJob*, bool, bool, bool);
+    MultiplexerJobStatus serviceConnected(ISocketMultiplexerJob*, bool, bool, bool);
+
 private:
     void                init();
 
@@ -94,9 +101,6 @@ private:
     void                onInputShutdown();
     void                onOutputShutdown();
     void                onDisconnected();
-
-    MultiplexerJobStatus serviceConnecting(ISocketMultiplexerJob*, bool, bool, bool);
-    MultiplexerJobStatus serviceConnected(ISocketMultiplexerJob*, bool, bool, bool);
 
 protected:
     bool                m_readable;

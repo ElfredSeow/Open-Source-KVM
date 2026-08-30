@@ -92,6 +92,9 @@ public:
     void handleSuspend(const Event&, void*);
     void handleResume(const Event&, void*);
     ClientListener* openClientListener(const NetworkAddress& address);
+
+    //! Opens the browser-facing WebSocket listener, or NULL if not configured.
+    ClientListener* openWebSocketListener();
     Server* openServer(Config& config, PrimaryClient* primaryClient);
     void handleNoClients(const Event&, void*);
     bool startServer();
@@ -110,6 +113,10 @@ public:
     barrier::Screen*    m_serverScreen;
     PrimaryClient*        m_primaryClient;
     ClientListener*        m_listener;
+    // Second listener carrying the Barrier protocol over WebSocket, so a
+    // browser can be a peer without anything being installed on the machine
+    // the operator is sitting at. NULL unless --ws-listen was given.
+    ClientListener*        m_ws_listener = nullptr;
     EventQueueTimer*    m_timer;
     NetworkAddress*        m_barrierAddress;
 

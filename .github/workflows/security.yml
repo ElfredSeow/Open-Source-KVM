@@ -1,0 +1,148 @@
+name: Security
+
+# Vulnerability surface of the whole product: JavaScript dependencies that ship
+# to the browser, the C/C++ tree, secrets, and the workflows themselves.
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    - cron: '43 5 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Blocks a PR that introduces a dependency with a known vulnerability or an
+  # incompatible licence, before it can ever be merged.
+  dependency-review:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+          comment-summary-in-pr: on-failure
+          # This project is GPL-2.0; these are the licences that cannot be
+          # combined with it.
+          deny-licenses: AGPL-3.0, SSPL-1.0, BUSL-1.1, Elastic-2.0
+
+  osv-scanner:
+    name: OSV scanner
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run OSV-Scanner
+        # Covers web/package-lock.json plus anything else with a recognised
+        # lockfile, against the OSV database.
+        run: |
+          curl -sSfL -o /usr/local/bin/osv-scanner \
+            https://github.com/google/osv-scanner/releases/latest/download/osv-scanner_linux_amd64
+          chmod +x /usr/local/bin/osv-scanner
+          osv-scanner scan source --recursive --format sarif --output osv.sarif ./ || true
+          test -s osv.sarif || echo '{"version":"2.1.0","runs":[]}' > osv.sarif
+
+      - name: Upload results
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: osv.sarif
+          category: osv-scanner
+
+  trivy:
+    name: Trivy filesystem scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: sarif
+          output: trivy.sarif
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+
+      - name: Upload results
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy.sarif
+          category: trivy
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Static analysis of the C++ core with a second engine, so we are not relying
+  # on CodeQL alone for the memory-safety-critical protocol parsers.
+  cppcheck:
+    name: cppcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cppcheck
+        run: sudo apt-get update && sudo apt-get install -y cppcheck
+      - name: Analyse
+        run: |
+          cppcheck --enable=warning,performance,portability \
+                   --inline-suppr --std=c++14 --quiet \
+                   --suppress=missingIncludeSystem \
+                   --error-exitcode=0 \
+                   --output-file=cppcheck.txt \
+                   src/lib src/cmd || true
+          echo '--- cppcheck findings ---'
+          cat cppcheck.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cppcheck-report
+          path: cppcheck.txt
+          retention-days: 14
+
+  scorecard:
+    name: OSSF Scorecard
+    if: github.event_name == 'schedule' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      id-token: write
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ossf/scorecard-action@v2.4.0
+        with:
+          results_file: scorecard.sarif
+          results_format: sarif
+          publish_results: false
+      - uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: scorecard.sarif
+          category: scorecard

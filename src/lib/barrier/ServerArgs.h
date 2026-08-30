@@ -19,6 +19,9 @@
 
 #include "barrier/ArgsBase.h"
 
+#include <string>
+#include <vector>
+
 class NetworkAddress;
 class Config;
 
@@ -31,4 +34,21 @@ public:
     Config*                m_config;
     String                m_screenChangeScript;
     bool check_client_certificates = true;
+
+    //! Address for the browser-facing WebSocket listener; empty disables it.
+    /*!
+    Kept separate from m_barrierAddress because the WebSocket listener is an
+    additional endpoint rather than a replacement: existing native clients keep
+    connecting to the usual port and the browser console connects here.
+    */
+    String ws_listen_address;
+
+    //! Origins allowed to open a WebSocket connection. Empty means any.
+    std::vector<std::string> ws_allowed_origins;
+
+    //! Shared secret a browser must present. Generated if left empty.
+    std::string ws_token;
+
+    //! True when the user asked explicitly for an unauthenticated listener.
+    bool ws_allow_no_token = false;
 };

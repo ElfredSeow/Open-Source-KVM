@@ -29,6 +29,8 @@
 #include "barrier/ServerArgs.h"
 #include "net/SocketMultiplexer.h"
 #include "net/TCPSocketFactory.h"
+#include "net/WebSocketSocketFactory.h"
+#include "net/WebSocketHandshake.h"
 #include "net/XSocket.h"
 #include "arch/Arch.h"
 #include "base/EventQueue.h"
@@ -144,6 +146,7 @@ ServerApp::help()
            << "Usage: " << args().m_exename
            << " [--address <address>]"
            << " [--config <pathname>]"
+           << " [--ws-listen <address>]"
            << WINAPI_ARGS << HELP_SYS_ARGS << HELP_COMMON_ARGS << "\n"
            << "\n"
            << "Options:\n"
@@ -152,6 +155,18 @@ ServerApp::help()
            << HELP_COMMON_INFO_1
            << "      --disable-client-cert-checking disable client SSL certificate \n"
               "                                     checking (deprecated)\n"
+           << "      --ws-listen <address>  also listen for browser clients on the given\n"
+              "                             address, speaking the Barrier protocol over\n"
+              "                             WebSocket. Lets the browser console connect\n"
+              "                             without anything being installed.\n"
+           << "      --ws-allow-origin <origin>\n"
+              "                             only accept browser connections whose Origin\n"
+              "                             matches. May be given more than once.\n"
+           << "      --ws-token <token>     require browsers to present this token. One is\n"
+              "                             generated and printed if this is omitted.\n"
+           << "      --ws-no-token          accept browser connections without a token.\n"
+              "                             Any page the user visits can then drive this\n"
+              "                             machine; use only on a trusted network.\n"
            << WINAPI_INFO << HELP_SYS_INFO << HELP_COMMON_INFO_2 << "\n"
            << "Default options are marked with a *\n"
            << "\n"
@@ -349,6 +364,8 @@ ServerApp::stopServer()
 {
     if (m_serverState == kStarted) {
         closeServer(m_server);
+        closeClientListener(m_ws_listener);
+        m_ws_listener = nullptr;
         closeClientListener(m_listener);
         m_server      = NULL;
         m_listener    = NULL;
@@ -570,6 +587,11 @@ ServerApp::startServer()
         listener->setServer(m_server);
         m_server->setListener(listener);
         m_listener = listener;
+
+        m_ws_listener = openWebSocketListener();
+        if (m_ws_listener != nullptr) {
+            m_ws_listener->setServer(m_server);
+        }
         updateStatus();
 
         // using CLOG_PRINT here allows the GUI to see that the server is started
@@ -580,12 +602,16 @@ ServerApp::startServer()
     }
     catch (XSocketAddressInUse& e) {
         LOG((CLOG_ERR "cannot listen for clients: %s", e.what()));
+        closeClientListener(m_ws_listener);
+        m_ws_listener = nullptr;
         closeClientListener(listener);
         updateStatus(String("cannot listen for clients: ") + e.what());
         retryTime = 1.0;
     }
     catch (XBase& e) {
         LOG((CLOG_CRIT "failed to start server: %s", e.what()));
+        closeClientListener(m_ws_listener);
+        m_ws_listener = nullptr;
         closeClientListener(listener);
         return false;
     }
@@ -677,6 +703,54 @@ ServerApp::openClientListener(const NetworkAddress& address)
         new TMethodEventJob<ServerApp>(
             this, &ServerApp::handleClientConnected, listen));
 
+    return listen;
+}
+
+ClientListener*
+ServerApp::openWebSocketListener()
+{
+    if (args().ws_listen_address.empty()) {
+        return nullptr;
+    }
+
+    barrier::websocket::HandshakeConfig ws_config;
+    ws_config.allowed_origins.assign(args().ws_allowed_origins.begin(),
+                                     args().ws_allowed_origins.end());
+    ws_config.auth_token = args().ws_token;
+
+    if (ws_config.auth_token.empty() && !args().ws_allow_no_token) {
+        // Default to an authenticated listener. A WebSocket is not covered by
+        // the same-origin policy, so an open listener means any page the user
+        // visits can drive this machine's keyboard and mouse.
+        ws_config.auth_token = barrier::websocket::generate_token();
+        if (ws_config.auth_token.empty()) {
+            LOG((CLOG_CRIT "cannot generate a WebSocket connection token; "
+                           "refusing to start an unauthenticated listener. "
+                           "Pass --ws-token or --ws-no-token explicitly."));
+            return nullptr;
+        }
+    }
+
+    NetworkAddress address(args().ws_listen_address, kDefaultPort + 1);
+    address.resolve();
+
+    ClientListener* listen = new ClientListener(
+        address,
+        new WebSocketSocketFactory(m_events, getSocketMultiplexer(), ws_config),
+        m_events, ConnectionSecurityLevel::PLAINTEXT);
+
+    m_events->adoptHandler(
+        m_events->forClientListener().connected(), listen,
+        new TMethodEventJob<ServerApp>(
+            this, &ServerApp::handleClientConnected, listen));
+
+    LOG((CLOG_PRINT "listening for browser clients on ws://%s", address.getHostname().c_str()));
+    if (!ws_config.auth_token.empty()) {
+        LOG((CLOG_PRINT "browser connection token: %s", ws_config.auth_token.c_str()));
+        LOG((CLOG_PRINT "open the console and connect to "
+                        "ws://%s/?token=%s",
+             address.getHostname().c_str(), ws_config.auth_token.c_str()));
+    }
     return listen;
 }
 

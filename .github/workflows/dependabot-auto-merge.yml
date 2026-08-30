@@ -1,0 +1,145 @@
+name: Dependabot auto-merge
+
+# Merges Dependabot pull requests into master without human intervention, but
+# only once every check on the head commit has completed successfully. The
+# trigger is the CI workflow finishing, so "tests ran and passed" is a
+# precondition of the merge rather than something we hope happened.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  merge:
+    name: Merge if green
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+    steps:
+      - name: Resolve the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          number="$(gh pr list --head "$HEAD_BRANCH" --state open \
+                      --json number,author,title,headRefOid \
+                      --jq '.[0].number // empty')"
+          if [ -z "$number" ]; then
+            echo "No open PR for branch $HEAD_BRANCH; nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          author="$(gh pr view "$number" --json author --jq '.author.login')"
+          title="$(gh pr view "$number" --json title --jq '.title')"
+          head="$(gh pr view "$number" --json headRefOid --jq '.headRefOid')"
+
+          # Authoritative author check against the API, not against the event
+          # payload, so a branch name cannot impersonate Dependabot.
+          if [ "$author" != "dependabot" ] && [ "$author" != "dependabot[bot]" ]; then
+            echo "PR #$number is authored by '$author', not Dependabot. Skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # The CI run must correspond to the PR's current head, otherwise we
+          # would be merging code that a stale green run never saw.
+          if [ "$head" != "$HEAD_SHA" ]; then
+            echo "PR #$number head ($head) has moved past the tested commit ($HEAD_SHA). Skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          echo "title=$title"   >> "$GITHUB_OUTPUT"
+          echo "sha=$head"      >> "$GITHUB_OUTPUT"
+          echo "skip=false"     >> "$GITHUB_OUTPUT"
+
+      - name: Wait for every check on the head commit
+        if: steps.pr.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ steps.pr.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # CI is green, but Security/CodeQL may still be running. Poll until
+          # everything on this commit has a conclusion, then insist it is a
+          # passing one.
+          deadline=$(( $(date +%s) + 1800 ))
+          while :; do
+            runs="$(gh api "repos/$GH_REPO/commits/$SHA/check-runs?per_page=100" \
+                      --jq '.check_runs[] | "\(.name)\t\(.status)\t\(.conclusion // "")"')"
+            echo "$runs"
+
+            pending="$(echo "$runs" | awk -F'\t' '$2 != "completed"' || true)"
+            if [ -z "$pending" ]; then
+              break
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::Timed out waiting for checks to complete on $SHA."
+              exit 1
+            fi
+            echo "--- still running, sleeping 30s ---"
+            sleep 30
+          done
+
+          bad="$(echo "$runs" | awk -F'\t' '$3 != "success" && $3 != "neutral" && $3 != "skipped"' || true)"
+          if [ -n "$bad" ]; then
+            echo "::error::Not every check passed on $SHA:"
+            echo "$bad"
+            exit 1
+          fi
+          echo "All checks passed on $SHA."
+
+      - name: Approve
+        if: steps.pr.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          body="$(printf '%s\n' \
+            "All checks on \`${{ steps.pr.outputs.sha }}\` completed successfully." \
+            "Merging automatically per .github/workflows/dependabot-auto-merge.yml.")"
+          gh pr review "${{ steps.pr.outputs.number }}" --approve --body "$body" || true
+
+      - name: Squash merge
+        if: steps.pr.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh pr merge "${{ steps.pr.outputs.number }}" --squash --delete-branch
+          echo "Merged #${{ steps.pr.outputs.number }}: ${{ steps.pr.outputs.title }}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Nudge the release pipeline
+        if: steps.pr.outputs.skip == 'false'
+        env:
+          # A merge performed with GITHUB_TOKEN does not itself start new
+          # workflow runs, so the release pipeline would otherwise not notice.
+          # With an AUTOMATION_TOKEN PAT available we dispatch it directly;
+          # without one, the scheduled release sweep in release.yml picks the
+          # commit up on its next run.
+          GH_TOKEN: ${{ secrets.AUTOMATION_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          HAVE_PAT: ${{ secrets.AUTOMATION_TOKEN != '' }}
+        run: |
+          if [ "$HAVE_PAT" = "true" ]; then
+            gh workflow run ci.yml --ref master
+            echo "Dispatched CI on master."
+          else
+            echo "No AUTOMATION_TOKEN secret configured; the scheduled release sweep will pick this commit up."
+          fi
