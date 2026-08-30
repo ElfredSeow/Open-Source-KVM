@@ -18,6 +18,7 @@
 #pragma once
 
 #include "server/ClientProxy1_5.h"
+#include "barrier/ClipboardChunk.h"
 
 class Server;
 class IEventQueue;
@@ -33,6 +34,11 @@ public:
     virtual bool        recvClipboard();
 
 private:
+    // One reassembly buffer per clipboard, per connection. Sharing a single
+    // static across every client was what made clipboard sync stop working
+    // after a while on a multi-client server.
+    ClipboardReassembly m_clipboardReassembly[kClipboardEnd];
+
     void                handleClipboardSendingEvent(const Event&, void*);
 
 private:

@@ -20,6 +20,7 @@
 
 #include "net/XSocket.h"
 #include "arch/Arch.h"
+#include "base/Log.h"
 #include "arch/XArch.h"
 
 #include <cstdlib>
@@ -27,6 +28,33 @@
 //
 // NetworkAddress
 //
+
+namespace {
+
+//! True if this host can create an IPv6 socket at all.
+/*!
+Answered by creating one and closing it again, because there is no portable way
+to ask. The result is cached: the kernel's answer does not change while the
+process runs, and probing per address would put a syscall pair on every resolve.
+*/
+bool is_ipv6_supported()
+{
+    static const bool supported = []() {
+        try {
+            ArchSocket socket = ARCH->newSocket(IArchNetwork::kINET6, IArchNetwork::kSTREAM);
+            ARCH->closeSocket(socket);
+            return true;
+        }
+        catch (XArchNetwork&) {
+            LOG((CLOG_NOTE "IPv6 is unavailable on this host; using IPv4"));
+            return false;
+        }
+    }();
+    return supported;
+}
+
+} // namespace
+
 
 static bool parse_address(const std::string& address, std::string& host, int& port)
 {
@@ -143,7 +171,16 @@ NetworkAddress::resolve()
         // if hostname is empty then use wildcard address otherwise look
         // up the name.
         if (m_hostname.empty()) {
-            m_address = ARCH->newAnyAddr(IArchNetwork::kINET6);
+            // An IPv6 wildcard normally accepts IPv4 connections too, so it
+            // is the right first choice. On a host with IPv6 disabled in the
+            // kernel it is not available at all, and since newAnyAddr() only
+            // fills in a sockaddr, the failure did not surface until the
+            // listen socket was created -- by which point the only outcome was
+            // "cannot create socket: Address family not supported by protocol"
+            // and a server that would not start. Probe for the capability here
+            // instead, where there is still a working alternative.
+            m_address = ARCH->newAnyAddr(is_ipv6_supported() ? IArchNetwork::kINET6
+                                                             : IArchNetwork::kINET);
         }
         else {
             m_address = ARCH->nameToAddr(m_hostname);

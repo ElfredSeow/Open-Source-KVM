@@ -301,19 +301,35 @@ export const KEY_MODIFIER_NUM_BITS = 16;
  * (KeyState.cpp:665-670) silently drops a key-up whose slot is empty, leaving
  * one of the two keys stuck down with no way to release it. A stable,
  * per-physical-key, non-zero KeyButton avoids this entirely.
+ *
+ * Why this is assigned by a first-seen counter, not a hash: a fixed-width
+ * hash (FNV-1a folded mod 511, tried first here) collides constantly across
+ * real `event.code` strings -- e.g. "ShiftLeft" and "KeyF" landed on the same
+ * slot, which is exactly the stuck-key failure mode described above for two
+ * keys that are routinely held together (Shift+F). A monotonically
+ * increasing counter keyed by `code` can never assign the same button to two
+ * different codes while both are in use, which is the actual contract
+ * `KeyButton` needs.
  */
 export const KEY_BUTTON_MAX = 511; // low 9 bits: kButtonMask = kNumButtons(0x200) - 1
 
-/** FNV-1a over the ASCII bytes of `code`, folded into 1..KEY_BUTTON_MAX. */
+const codeToKeyButton = new Map<string, number>();
+let nextKeyButton = 1;
+
+/**
+ * Assigns each distinct `event.code` a stable, unique button in
+ * 1..KEY_BUTTON_MAX, first-seen order. Wraps back to 1 past KEY_BUTTON_MAX
+ * codes seen in one page lifetime (far more than any real keyboard's
+ * `event.code` vocabulary), which only matters if that many distinct codes
+ * were simultaneously held -- physically impossible.
+ */
 export function domCodeToKeyButton(code: string): number {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < code.length; i++) {
-    hash ^= code.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  // >>> 0 keeps this in the unsigned domain before folding into range; the
-  // result must never be 0, which is reserved for "invalid" (key_types.h:34-36).
-  return ((hash >>> 0) % KEY_BUTTON_MAX) + 1;
+  const existing = codeToKeyButton.get(code);
+  if (existing !== undefined) return existing;
+  const button = nextKeyButton;
+  nextKeyButton = nextKeyButton >= KEY_BUTTON_MAX ? 1 : nextKeyButton + 1;
+  codeToKeyButton.set(code, button);
+  return button;
 }
 
 /* -------------------------------------------------------------------------- */

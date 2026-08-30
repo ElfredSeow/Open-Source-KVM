@@ -18,6 +18,7 @@
 #include "SecureListenSocket.h"
 
 #include "SecureSocket.h"
+#include "SecureUtils.h"
 #include "net/NetworkAddress.h"
 #include "net/SocketMultiplexer.h"
 #include "arch/Arch.h"
@@ -46,7 +47,13 @@ SecureListenSocket::accept()
             setListeningJob();
         }
 
-        bool loaded = socket->load_certificates(barrier::DataDirectories::ssl_certificate_path());
+        // Create the certificate on demand. barriers is routinely started with
+        // no GUI in the picture at all, and until this call existed only the Qt
+        // front end ever generated one.
+        auto cert_path = barrier::DataDirectories::ssl_certificate_path();
+        barrier::ensure_ssl_certificate(cert_path);
+
+        bool loaded = socket->load_certificates(cert_path);
         if (!loaded) {
             delete socket;
             return NULL;

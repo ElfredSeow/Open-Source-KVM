@@ -19,6 +19,7 @@
 #pragma once
 
 #include "barrier/clipboard_types.h"
+#include "barrier/ClipboardChunk.h"
 #include "barrier/key_types.h"
 #include "base/Event.h"
 #include "base/Stopwatch.h"
@@ -64,6 +65,10 @@ public:
 #endif
 
 protected:
+    // Per-clipboard reassembly state, replacing a function-local static that
+    // both clipboard IDs used to share.
+    ClipboardReassembly m_clipboardReassembly[kClipboardEnd];
+
     enum EResult { kOkay, kUnknown, kDisconnect };
     EResult                parseHandshakeMessage(const UInt8* code);
     EResult                parseMessage(const UInt8* code);

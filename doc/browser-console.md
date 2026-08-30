@@ -41,19 +41,29 @@ below for exactly what that leaves out.
    and/or `:port` — and opens a *second*, independent listener alongside the
    normal TCP one, so existing native clients are unaffected
    (`src/lib/barrier/ArgParser.cpp:71-74`, `src/lib/barrier/ServerApp.cpp:710-753`).
-   There is no separate default port baked into the flag; the placeholder
-   above, `24801`, is simply `kDefaultPort + 1`
-   (`src/lib/barrier/protocol_types.h:39`) and matches the browser console's
-   own default form value — pick whatever port you like.
+   If you omit the port, the listener falls back to `kDefaultPort + 1`
+   (`src/lib/barrier/protocol_types.h:39`, `src/lib/barrier/ServerApp.cpp:734`)
+   — **24801**, the same value used as the placeholder above and as the
+   browser console's own default form value. Pass an explicit port if you
+   want a different one.
 
 2. On startup the server prints the address it is listening on and, unless
-   you disabled authentication, a random token:
+   you disabled authentication, a random token. **The log line prints only
+   the host, not the port** — `openWebSocketListener()` builds it from
+   `NetworkAddress::getHostname()`, which returns just the parsed hostname
+   with no port appended (`src/lib/net/NetworkAddress.cpp:199-201`,
+   `src/lib/barrier/ServerApp.cpp:747-753`). So for
+   `--ws-listen 127.0.0.1:24801` you will actually see:
 
    ```
-   listening for browser clients on ws://127.0.0.1:24801
+   listening for browser clients on ws://127.0.0.1
    browser connection token: <random>
-   open the console and connect to ws://127.0.0.1:24801/?token=<random>
+   open the console and connect to ws://127.0.0.1/?token=<random>
    ```
+
+   The last line is missing its port. Append whatever port you passed to
+   `--ws-listen` (or the `kDefaultPort + 1` fallback from step 1) before
+   using that URL — pasted as printed, it will not connect.
 
    That token is a bearer secret, generated fresh each run
    (`barrier::websocket::generate_token()`,

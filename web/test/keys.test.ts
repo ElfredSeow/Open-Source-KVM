@@ -335,10 +335,49 @@ describe('domCodeToKeyButton', () => {
   });
 
   it('gives different codes different buttons in the common case (Shift vs A)', () => {
-    // Not a mathematical guarantee for arbitrary strings, but this exact
-    // pair is the one called out in the module doc as the failure mode to
-    // avoid, so it must not collide.
+    // This exact pair is the one called out in the module doc as the failure
+    // mode to avoid, so it must not collide.
     expect(domCodeToKeyButton('ShiftLeft')).not.toBe(domCodeToKeyButton('KeyA'));
+  });
+
+  it('never collides across the full standard KeyboardEvent.code vocabulary', () => {
+    // Regression test for a real bug: an FNV-1a-mod-511 hash (the original
+    // implementation) collided ShiftLeft with KeyF, among others -- exactly
+    // the "two keys held at once share a KeyButton" failure the module doc
+    // warns about. A previous version of this suite only checked one pair
+    // (ShiftLeft vs KeyA) and would have passed with that hash still broken.
+    const codes = [
+      'Escape', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7',
+      'Digit8', 'Digit9', 'Digit0', 'Minus', 'Equal', 'Backspace', 'Tab',
+      'KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY', 'KeyU', 'KeyI', 'KeyO', 'KeyP',
+      'BracketLeft', 'BracketRight', 'Enter', 'ControlLeft',
+      'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG', 'KeyH', 'KeyJ', 'KeyK', 'KeyL',
+      'Semicolon', 'Quote', 'Backquote', 'ShiftLeft', 'Backslash',
+      'KeyZ', 'KeyX', 'KeyC', 'KeyV', 'KeyB', 'KeyN', 'KeyM',
+      'Comma', 'Period', 'Slash', 'ShiftRight', 'NumpadMultiply', 'AltLeft', 'Space',
+      'CapsLock', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
+      'NumLock', 'ScrollLock', 'Numpad7', 'Numpad8', 'Numpad9', 'NumpadSubtract',
+      'Numpad4', 'Numpad5', 'Numpad6', 'NumpadAdd', 'Numpad1', 'Numpad2', 'Numpad3',
+      'Numpad0', 'NumpadDecimal', 'IntlBackslash', 'NumpadEnter', 'ControlRight',
+      'NumpadDivide', 'AltRight', 'Home', 'ArrowUp', 'PageUp', 'ArrowLeft', 'ArrowRight',
+      'End', 'ArrowDown', 'PageDown', 'Insert', 'Delete', 'MetaLeft', 'MetaRight',
+      'ContextMenu',
+    ];
+    const seen = new Map<number, string>();
+    for (const code of codes) {
+      const button = domCodeToKeyButton(code);
+      const prior = seen.get(button);
+      expect(prior, `${code} collided with ${prior ?? '<none>'} at button ${button}`).toBeUndefined();
+      seen.set(button, code);
+    }
+  });
+
+  it('is unaffected by call order: a code queried later still keeps its first-assigned button', () => {
+    const before = domCodeToKeyButton('KeyQ');
+    domCodeToKeyButton('KeyZ');
+    domCodeToKeyButton('Digit1');
+    const after = domCodeToKeyButton('KeyQ');
+    expect(after).toBe(before);
   });
 });
 

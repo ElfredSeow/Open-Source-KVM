@@ -502,8 +502,14 @@ SecureSocket::secureAccept(int socket)
 int
 SecureSocket::secureConnect(int socket)
 {
+    // The client needs its own certificate too, since the server asks for one
+    // when running at ENCRYPTED_AUTHENTICATED. Same reasoning as the listen
+    // socket: barrierc often runs with no GUI to create it.
+    auto cert_path = barrier::DataDirectories::ssl_certificate_path();
+    barrier::ensure_ssl_certificate(cert_path);
+
     // note that load_certificates acquires ssl_mutex_
-    if (!load_certificates(barrier::DataDirectories::ssl_certificate_path())) {
+    if (!load_certificates(cert_path)) {
         LOG((CLOG_ERR "could not load client certificates"));
         // FIXME: this is fatal error, but we current don't disconnect because whole logic in this
         // function needs to be cleaned up

@@ -72,17 +72,17 @@ bool
 ClientProxy1_6::recvClipboard()
 {
     // parse message
-    static std::string dataCached;
     ClipboardID id;
     UInt32 seq;
 
-    int r = ClipboardChunk::assemble(getStream(), dataCached, id, seq);
+    int r = ClipboardChunk::assemble(getStream(), m_clipboardReassembly, id, seq);
 
     if (r == kStart) {
-        size_t size = ClipboardChunk::getExpectedSize();
-        LOG((CLOG_DEBUG "receiving clipboard %d size=%d", id, size));
+        LOG((CLOG_DEBUG "receiving clipboard %d size=%d", id,
+             m_clipboardReassembly[id].expected_size));
     }
     else if (r == kFinish) {
+        const String& dataCached = m_clipboardReassembly[id].data;
         LOG((CLOG_DEBUG "received client \"%s\" clipboard %d seqnum=%d, size=%d",
                 getName().c_str(), id, seq, dataCached.size()));
         // save clipboard

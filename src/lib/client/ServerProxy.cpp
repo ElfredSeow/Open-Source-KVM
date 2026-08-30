@@ -561,17 +561,17 @@ void
 ServerProxy::setClipboard()
 {
     // parse
-    static std::string dataCached;
     ClipboardID id;
     UInt32 seq;
 
-    int r = ClipboardChunk::assemble(m_stream, dataCached, id, seq);
+    int r = ClipboardChunk::assemble(m_stream, m_clipboardReassembly, id, seq);
 
     if (r == kStart) {
-        size_t size = ClipboardChunk::getExpectedSize();
-        LOG((CLOG_DEBUG "receiving clipboard %d size=%d", id, size));
+        LOG((CLOG_DEBUG "receiving clipboard %d size=%d", id,
+             m_clipboardReassembly[id].expected_size));
     }
     else if (r == kFinish) {
+        const String& dataCached = m_clipboardReassembly[id].data;
         LOG((CLOG_DEBUG "received clipboard %d size=%d", id, dataCached.size()));
 
         // forward

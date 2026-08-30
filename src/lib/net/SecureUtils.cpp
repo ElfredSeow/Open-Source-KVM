@@ -44,6 +44,7 @@
 */
 
 #include "SecureUtils.h"
+#include "base/Log.h"
 #include "base/String.h"
 #include "base/finally.h"
 #include "io/filesystem.h"
@@ -154,6 +155,67 @@ FingerprintData get_pem_file_cert_fingerprint(const std::string& path, Fingerpri
     auto cert_free = finally([cert]() { X509_free(cert); });
 
     return get_ssl_cert_fingerprint(cert, type);
+}
+
+bool is_certificate_valid(const barrier::fs::path& path)
+{
+    auto* fp = fopen_utf8_path(path, "r");
+    if (!fp) {
+        return false;
+    }
+    auto file_close = finally([fp]() { std::fclose(fp); });
+
+    auto* cert = PEM_read_X509(fp, nullptr, nullptr, nullptr);
+    if (!cert) {
+        return false;
+    }
+    auto cert_free = finally([cert]() { X509_free(cert); });
+
+    auto* pubkey = X509_get_pubkey(cert);
+    if (!pubkey) {
+        return false;
+    }
+    auto pubkey_free = finally([pubkey]() { EVP_PKEY_free(pubkey); });
+
+    auto type = EVP_PKEY_type(EVP_PKEY_id(pubkey));
+    if (type != EVP_PKEY_RSA && type != EVP_PKEY_DSA) {
+        return false;
+    }
+
+    // Barrier installations from before the key size was raised may still have
+    // a 1024-bit key sitting on disk; regenerate rather than use it.
+    return EVP_PKEY_bits(pubkey) >= 2048;
+}
+
+bool ensure_ssl_certificate(const barrier::fs::path& path)
+{
+    if (path.empty()) {
+        LOG((CLOG_ERR "no ssl certificate path configured"));
+        return false;
+    }
+
+    if (fs::is_regular_file(path) && is_certificate_valid(path)) {
+        return true;
+    }
+
+    try {
+        auto dir = path.parent_path();
+        if (!dir.empty() && !fs::exists(dir)) {
+            fs::create_directories(dir);
+        }
+
+        LOG((CLOG_NOTE "generating ssl certificate: %s", path.u8string().c_str()));
+        generate_pem_self_signed_cert(path.u8string());
+    } catch (const std::exception& e) {
+        LOG((CLOG_ERR "could not generate ssl certificate: %s", e.what()));
+        return false;
+    }
+
+    if (!fs::is_regular_file(path)) {
+        LOG((CLOG_ERR "ssl certificate was not created: %s", path.u8string().c_str()));
+        return false;
+    }
+    return true;
 }
 
 void generate_pem_self_signed_cert(const std::string& path)
