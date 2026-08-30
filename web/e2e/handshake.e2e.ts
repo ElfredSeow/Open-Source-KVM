@@ -24,8 +24,28 @@ import { BarrierSession, type SessionPhase } from '../src/protocol/session.js';
 
 const SERVER_SCREEN = 'kvm-e2e-server';
 const BROWSER_SCREEN = 'kvm-e2e-browser';
-const BARRIER_PORT = 24830;
-const WS_PORT = 24831;
+// Ports are allocated at run time rather than hardcoded: a stale barriers from
+// an earlier run, or a second job on the same machine, would otherwise make the
+// server fail to bind and the whole suite fail for an unrelated reason.
+let barrierPort = 0;
+let wsPort = 0;
+
+async function freePort(): Promise<number> {
+  const { createServer } = await import('node:net');
+  return new Promise<number>((resolve, reject) => {
+    const probe = createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const address = probe.address();
+      if (address === null || typeof address === 'string') {
+        reject(new Error('could not determine a free port'));
+        return;
+      }
+      const { port } = address;
+      probe.close(() => resolve(port));
+    });
+  });
+}
 
 const barriersBin = process.env.BARRIERS_BIN ?? '/tmp/ws-build/bin/barriers';
 
@@ -66,6 +86,8 @@ async function waitFor(predicate: () => boolean, timeoutMs: number, what: string
 beforeAll(async () => {
   workdir = mkdtempSync(join(tmpdir(), 'kvm-e2e-'));
   const config = writeConfig();
+  barrierPort = await freePort();
+  wsPort = await freePort();
 
   // barriers drives a real primary screen, so it needs a display. Xvfb gives it
   // one without requiring a desktop session on the runner.
@@ -81,8 +103,8 @@ beforeAll(async () => {
       '--config', config,
       // Bound explicitly to IPv4: an unqualified ":port" resolves to IPv6 on
       // some hosts, and a runner without IPv6 then cannot create the socket.
-      '--address', `127.0.0.1:${BARRIER_PORT}`,
-      '--ws-listen', `127.0.0.1:${WS_PORT}`,
+      '--address', `127.0.0.1:${barrierPort}`,
+      '--ws-listen', `127.0.0.1:${wsPort}`,
       // The token path has its own unit coverage; leaving it off here keeps the
       // test focused on the protocol rather than on secret plumbing.
       '--ws-no-token',
@@ -108,7 +130,7 @@ afterAll(() => {
 
 describe('browser client against a real barriers', () => {
   it('completes the Barrier handshake over WebSocket', async () => {
-    const socket = new WebSocket(`ws://127.0.0.1:${WS_PORT}/`);
+    const socket = new WebSocket(`ws://127.0.0.1:${wsPort}/`);
     socket.binaryType = 'arraybuffer';
 
     const assembler = new PacketAssembler();
@@ -183,7 +205,7 @@ describe('browser client against a real barriers', () => {
   it('rejects a non-WebSocket client with an HTTP error rather than hanging', async () => {
     const { connect } = await import('node:net');
     const response = await new Promise<string>((resolve, reject) => {
-      const client = connect(WS_PORT, '127.0.0.1', () => {
+      const client = connect(wsPort, '127.0.0.1', () => {
         // A raw Barrier client that dialled the wrong port sends nothing until
         // it has been greeted, so send something that is definitely not HTTP.
         client.write(Buffer.from([0x00, 0x00, 0x00, 0x04, 0x43, 0x41, 0x4c, 0x56]));
@@ -212,7 +234,7 @@ describe('browser client against a real barriers', () => {
       const req = request(
         {
           hostname: '127.0.0.1',
-          port: WS_PORT,
+          port: wsPort,
           path: '/',
           headers: {
             Connection: 'Upgrade',
