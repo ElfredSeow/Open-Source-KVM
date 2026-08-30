@@ -26,6 +26,7 @@ jobs:
       security-events: write
       packages: read
       actions: read
+      checks: read
       contents: read
     strategy:
       fail-fast: false
@@ -55,11 +56,23 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          state="$(gh api "repos/$GH_REPO/code-scanning/default-setup" --jq '.state' 2>/dev/null || echo unknown)"
-          echo "default setup state: $state"
-          if [ "$state" = "configured" ]; then
-            echo "::warning::CodeQL default setup is enabled for this repository, so this workflow's results would be rejected. Skipping. Disable default setup under Settings > Code security > Code scanning to use this workflow, which also analyses the C++ tree."
+          set -euo pipefail
+          # The obvious question -- repos/{repo}/code-scanning/default-setup --
+          # needs admin rights that GITHUB_TOKEN does not have, so ask a
+          # question it can answer instead. Default setup names its checks
+          # "Analyze (language)" with parentheses; this workflow's matrix names
+          # them "Analyze language" without. If a parenthesised one is present
+          # on this commit, default setup is running and will reject anything
+          # this workflow uploads.
+          names="$(gh api "repos/$GH_REPO/commits/$SHA/check-runs?per_page=100" \
+                     --jq '.check_runs[].name' 2>/dev/null || true)"
+          echo "checks on $SHA:"
+          echo "$names" | sed 's/^/  /'
+
+          if echo "$names" | grep -qE '^Analyze \('; then
+            echo "::warning::CodeQL default setup is enabled for this repository. Its results and this workflow's cannot coexist, so this run is skipped. To use this workflow instead -- it applies the security-extended and security-and-quality suites and builds the C++ tree with the project's own CMake invocation -- disable default setup under Settings > Code security > Code scanning."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
