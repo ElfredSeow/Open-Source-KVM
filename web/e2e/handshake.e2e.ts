@@ -240,7 +240,10 @@ describe('browser client against a real barriers', () => {
             Connection: 'Upgrade',
             Upgrade: 'websocket',
             'Sec-WebSocket-Version': '99',
-            'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+            // The example key from RFC 6455 section 1.2; it decodes to "the
+            // sample nonce". Not a secret, and the handshake does not treat it
+            // as one -- it is echoed back hashed, by design.
+            'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', // gitleaks:allow
           },
         },
         (res) => resolve(res.statusCode ?? 0),

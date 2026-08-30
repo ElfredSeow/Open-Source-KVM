@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defineConfig } from 'vitest/config';
 
 // The app must remain fully self-contained: no CDN, no runtime fetch of
 // third-party code. Everything is inlined or emitted into dist/.

@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defineConfig } from 'vitest/config';
 
 // End-to-end tests drive a real `barriers` process, so they are kept out of the
 // default unit-test run and are given a long timeout.

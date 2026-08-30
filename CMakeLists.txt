@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-cmake_minimum_required (VERSION 3.4)
+cmake_minimum_required (VERSION 3.10)
 project (barrier C CXX)
 
 option (BARRIER_BUILD_GUI "Build the GUI" ON)
@@ -383,7 +383,7 @@ endif()
 #
 macro (configure_files srcDir destDir)
     message (STATUS "Configuring directory ${destDir}")
-    make_directory (${destDir})
+    file (MAKE_DIRECTORY ${destDir})
 
     file (GLOB_RECURSE sourceFiles RELATIVE ${srcDir} ${srcDir}/*)
     file (GLOB_RECURSE templateFiles LIST_DIRECTORIES false RELATIVE ${srcDir} ${srcDir}/*.in)
@@ -393,7 +393,7 @@ macro (configure_files srcDir destDir)
         set (sourceFilePath ${srcDir}/${sourceFile})
         if (IS_DIRECTORY ${sourceFilePath})
             message (STATUS "Copying directory ${sourceFile}")
-            make_directory (${destDir}/${sourceFile})
+            file (MAKE_DIRECTORY ${destDir}/${sourceFile})
         else()
             message (STATUS "Copying file ${sourceFile}")
             configure_file (${sourceFilePath} ${destDir}/${sourceFile} COPYONLY)

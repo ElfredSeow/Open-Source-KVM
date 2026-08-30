@@ -41,7 +41,32 @@ jobs:
         with:
           submodules: recursive
 
+      # GitHub refuses CodeQL results from a workflow while "default setup" is
+      # enabled for the repository, and the action reports that as a plain
+      # configuration error partway through the run. Detect it up front and say
+      # so, rather than leaving a permanently red check whose log does not
+      # explain itself.
+      #
+      # Advanced setup is the one worth keeping for this project: default setup
+      # cannot build the C++ tree, so it only ever analyses the TypeScript.
+      # Turn it off under Settings -> Code security -> Code scanning.
+      - name: Check for a conflicting default setup
+        id: preflight
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          state="$(gh api "repos/$GH_REPO/code-scanning/default-setup" --jq '.state' 2>/dev/null || echo unknown)"
+          echo "default setup state: $state"
+          if [ "$state" = "configured" ]; then
+            echo "::warning::CodeQL default setup is enabled for this repository, so this workflow's results would be rejected. Skipping. Disable default setup under Settings > Code security > Code scanning to use this workflow, which also analyses the C++ tree."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Initialize CodeQL
+        if: steps.preflight.outputs.skip != 'true'
         uses: github/codeql-action/init@v3
         with:
           languages: ${{ matrix.language }}
@@ -49,7 +74,7 @@ jobs:
           queries: security-extended,security-and-quality
 
       - name: Install C/C++ build dependencies
-        if: matrix.language == 'c-cpp'
+        if: matrix.language == 'c-cpp' && steps.preflight.outputs.skip != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -58,13 +83,14 @@ jobs:
             libssl-dev libcurl4-openssl-dev libavahi-compat-libdnssd-dev
 
       - name: Build C/C++
-        if: matrix.language == 'c-cpp'
+        if: matrix.language == 'c-cpp' && steps.preflight.outputs.skip != 'true'
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DBARRIER_BUILD_GUI=OFF -DBARRIER_BUILD_INSTALLER=OFF -DBARRIER_BUILD_TESTS=OFF
           cmake --build build --parallel
 
       - name: Perform CodeQL analysis
+        if: steps.preflight.outputs.skip != 'true'
         uses: github/codeql-action/analyze@v3
         with:
           category: /language:${{ matrix.language }}

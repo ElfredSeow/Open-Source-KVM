@@ -62,7 +62,10 @@ jobs:
         # page pulls nothing from third parties at runtime. Fail loudly if a
         # remote origin ever creeps into the built output.
         run: |
-          if grep -rInE 'https?://(?!localhost|127\.0\.0\.1)[a-z0-9.-]+' dist --include='*.js' --include='*.css' --include='*.html' -P \
+          # -P only: combining -E with -P makes grep exit with "conflicting
+          # matchers", which an if-statement reads as "no matches" and the gate
+          # silently passes on everything.
+          if grep -rInP 'https?://(?!localhost|127\.0\.0\.1)[a-z0-9.-]+' dist --include='*.js' --include='*.css' --include='*.html' \
              | grep -vE 'w3\.org|schema\.org|github\.com/ElfredSeow|gnu\.org' ; then
             echo "::error::Built bundle references an external origin; the app must be fully self-contained."
             exit 1
