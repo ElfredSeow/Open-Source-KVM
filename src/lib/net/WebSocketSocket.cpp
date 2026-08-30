@@ -65,17 +65,12 @@ void WebSocketSocket::queue_raw(const std::string& bytes)
 
 void WebSocketSocket::flush_raw()
 {
+    // Write errors propagate: the caller is responsible for translating them
+    // into socket state, and swallowing them here would leave a dead socket
+    // looking healthy.
     while (!raw_out_.empty()) {
-        int wrote = 0;
-        try {
-            wrote = static_cast<int>(
-                ARCH->writeSocket(getSocket(), raw_out_.data(), raw_out_.size()));
-        }
-        catch (XArchNetwork&) {
-            // Leave the remainder for doWrite(); the service loop reports the
-            // error through its own handlers.
-            return;
-        }
+        const int wrote = static_cast<int>(
+            ARCH->writeSocket(getSocket(), raw_out_.data(), raw_out_.size()));
         if (wrote <= 0) {
             return;
         }
@@ -257,36 +252,55 @@ TCPSocket::EJobResult WebSocketSocket::doRead()
         sendEvent(m_events->forIStream().inputReady());
     }
 
-    // Push the handshake response, a Pong, or a Close out now rather than
-    // waiting to be scheduled for writing. See flush_raw() for why waiting is
-    // not safe.
-    flush_raw();
+    // Push whatever is queued out now rather than waiting to be scheduled for
+    // writing. See flush_raw() for why waiting is not safe, and note the
+    // second reason for the application drain: the moment the upgrade
+    // completes, ClientProxyUnknown's Hello is already sitting in
+    // m_outputBuffer, and the browser will not send anything else until it
+    // arrives. With no write interest on the job and no further inbound data,
+    // both ends would wait for each other forever.
+    //
+    // These are the writes serviceConnected() would normally make, so a write
+    // failure has to be turned into the same socket state it would produce.
+    // Letting it escape into doRead()'s handler instead would treat a broken
+    // pipe as a read error and leave the socket looking writable.
+    try {
+        flush_raw();
 
-    if (raw_out_.empty() && fatal_) {
-        // The rejection has been delivered; let the connection go.
-        sendEvent(m_events->forISocket().disconnected());
-        m_connected = false;
-    }
-
-    // Drain application output for the same reason, and one more besides: the
-    // moment the upgrade completes, ClientProxyUnknown's Hello is already
-    // sitting in m_outputBuffer, and the browser will not send anything else
-    // until it arrives. If the job installed for this socket has no write
-    // interest -- which the race described on flush_raw() can cause -- there is
-    // no later event to re-arm it, and both ends wait for each other forever.
-    while (state_ == State::Open &&
-           (m_outputBuffer.getSize() > 0 || !pending_frame_.empty())) {
-        const std::size_t before = pending_frame_.size() - pending_frame_written_;
-        const UInt32 buffered = m_outputBuffer.getSize();
-
-        doWrite();
-
-        // Stop as soon as a pass stops making progress, so a socket that will
-        // not accept more data does not spin here.
-        if (m_outputBuffer.getSize() == buffered &&
-            pending_frame_.size() - pending_frame_written_ == before) {
-            break;
+        if (raw_out_.empty() && fatal_) {
+            // The rejection has been delivered; let the connection go.
+            sendEvent(m_events->forISocket().disconnected());
+            m_connected = false;
         }
+
+        while (state_ == State::Open &&
+               (m_outputBuffer.getSize() > 0 || !pending_frame_.empty())) {
+            const std::size_t before = pending_frame_.size() - pending_frame_written_;
+            const UInt32 buffered = m_outputBuffer.getSize();
+
+            doWrite();
+
+            // Stop as soon as a pass stops making progress, so a socket that
+            // will not accept more data does not spin here.
+            if (m_outputBuffer.getSize() == buffered &&
+                pending_frame_.size() - pending_frame_written_ == before) {
+                break;
+            }
+        }
+    }
+    catch (XArchNetworkShutdown&) {
+        onOutputShutdown();
+        sendEvent(m_events->forIStream().outputShutdown());
+    }
+    catch (XArchNetworkDisconnected&) {
+        onDisconnected();
+        sendEvent(m_events->forISocket().disconnected());
+    }
+    catch (XArchNetwork& e) {
+        LOG((CLOG_WARN "error writing websocket: %s", e.what()));
+        onDisconnected();
+        sendEvent(m_events->forIStream().outputError());
+        sendEvent(m_events->forISocket().disconnected());
     }
 
     return kNew;

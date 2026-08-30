@@ -21,6 +21,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PacketAssembler } from '../src/protocol/codec.js';
 import { type BarrierMessage, type ScreenInfo } from '../src/protocol/messages.js';
 import { BarrierSession, type SessionPhase } from '../src/protocol/session.js';
+import { WebSocketTransport } from '../src/transport/websocket.js';
 
 const SERVER_SCREEN = 'kvm-e2e-server';
 const BROWSER_SCREEN = 'kvm-e2e-browser';
@@ -306,5 +307,87 @@ describe('browser client against a real barriers', () => {
 
     // Version 99 is not 13, so the server must answer 426 and advertise 13.
     expect(status).toBe(426);
+  });
+});
+
+describe('connection token', () => {
+  // Deliberately full of characters URLSearchParams escapes. The browser
+  // percent-encodes them on the way out, so this only passes if the server
+  // decodes before comparing. It did not, and every token outside the
+  // generated URL-safe alphabet was rejected.
+  const AWKWARD_TOKEN = 'a+b=c d&e%f';
+
+  let tokenServer: ChildProcess | null = null;
+  let tokenPort = 0;
+  const tokenLog: string[] = [];
+
+  beforeAll(async () => {
+    tokenPort = await freePort();
+    const barrierPortForToken = await freePort();
+
+    tokenServer = spawn(
+      'xvfb-run',
+      [
+        '-a',
+        barriersBin,
+        '-f',
+        '--no-restart',
+        '--debug', 'DEBUG1',
+        '--name', SERVER_SCREEN,
+        '--config', join(workdir, 'barrier.conf'),
+        '--address', `127.0.0.1:${barrierPortForToken}`,
+        '--ws-listen', `127.0.0.1:${tokenPort}`,
+        '--ws-token', AWKWARD_TOKEN,
+        '--profile-dir', workdir,
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    tokenServer.stdout?.on('data', (c: Buffer) => tokenLog.push(c.toString()));
+    tokenServer.stderr?.on('data', (c: Buffer) => tokenLog.push(c.toString()));
+
+    await waitFor(
+      () => tokenLog.join('').includes('listening for browser clients'),
+      30_000,
+      'the token-protected listener to come up',
+    );
+  }, 60_000);
+
+  afterAll(() => {
+    tokenServer?.kill('SIGTERM');
+  });
+
+  async function tryConnect(token: string | undefined): Promise<'open' | 'refused'> {
+    const transport = new WebSocketTransport({
+      address: `127.0.0.1:${tokenPort}`,
+      ...(token === undefined ? {} : { token }),
+    });
+    return new Promise<'open' | 'refused'>((resolve) => {
+      const done = setTimeout(() => resolve('refused'), 8_000);
+      transport
+        .on('state', (state) => {
+          if (state === 'open') {
+            clearTimeout(done);
+            transport.close();
+            resolve('open');
+          }
+        })
+        .on('error', () => {
+          clearTimeout(done);
+          resolve('refused');
+        });
+      transport.connect();
+    });
+  }
+
+  it('accepts a token containing characters the browser percent-encodes', async () => {
+    expect(await tryConnect(AWKWARD_TOKEN)).toBe('open');
+  });
+
+  it('refuses a wrong token', async () => {
+    expect(await tryConnect('not-the-token')).toBe('refused');
+  });
+
+  it('refuses a missing token', async () => {
+    expect(await tryConnect(undefined)).toBe('refused');
   });
 });

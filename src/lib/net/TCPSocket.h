@@ -115,14 +115,18 @@ protected:
     MultiplexerJobStatus serviceConnecting(ISocketMultiplexerJob*, bool, bool, bool);
     MultiplexerJobStatus serviceConnected(ISocketMultiplexerJob*, bool, bool, bool);
 
+    // Protected for the same reason as the service* methods: a subclass that
+    // drives a write outside serviceConnected() has to be able to put the
+    // socket into the same state serviceConnected() would have.
+    void                onOutputShutdown();
+    void                onDisconnected();
+
 private:
     void                init();
 
     void                sendConnectionFailedEvent(const char*);
     void                onConnected();
     void                onInputShutdown();
-    void                onOutputShutdown();
-    void                onDisconnected();
 
 protected:
     bool                m_readable;

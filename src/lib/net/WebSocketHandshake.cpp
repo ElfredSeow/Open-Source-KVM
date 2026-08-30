@@ -73,7 +73,49 @@ bool constant_time_equals(const std::string& a, const std::string& b)
     return diff == 0;
 }
 
-//! Extracts the value of \p name from a URL query string.
+/*!
+Reverses application/x-www-form-urlencoded escaping.
+
+The browser WebSocket API cannot set headers, so the token travels in the query
+string, and URLSearchParams percent-encodes anything reserved on the way out --
+'+' becomes %2B, a space becomes '+', and so on. Comparing the still-encoded
+text against the configured token would reject every legitimate connection whose
+token contains such a character. Generated tokens use a URL-safe alphabet and so
+were unaffected, which is precisely why this was easy to miss.
+*/
+std::string url_decode(const std::string& text)
+{
+    std::string out;
+    out.reserve(text.size());
+
+    auto hex_value = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '+') {
+            out.push_back(' ');
+        } else if (text[i] == '%' && i + 2 < text.size()) {
+            const int hi = hex_value(text[i + 1]);
+            const int lo = hex_value(text[i + 2]);
+            if (hi < 0 || lo < 0) {
+                // Not a valid escape; keep it verbatim rather than guessing.
+                out.push_back(text[i]);
+                continue;
+            }
+            out.push_back(static_cast<char>((hi << 4) | lo));
+            i += 2;
+        } else {
+            out.push_back(text[i]);
+        }
+    }
+    return out;
+}
+
+//! Extracts the value of \p name from a URL query string, percent-decoded.
 std::string query_param(const std::string& target, const std::string& name)
 {
     const std::size_t q = target.find('?');
@@ -90,7 +132,7 @@ std::string query_param(const std::string& target, const std::string& name)
         const std::string pair = query.substr(pos, amp - pos);
         const std::size_t eq = pair.find('=');
         if (eq != std::string::npos && pair.substr(0, eq) == name) {
-            return pair.substr(eq + 1);
+            return url_decode(pair.substr(eq + 1));
         }
         if (amp == query.size()) {
             break;

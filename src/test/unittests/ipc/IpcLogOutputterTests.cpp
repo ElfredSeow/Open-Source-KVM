@@ -31,19 +31,38 @@
 #if WINAPI_MSWINDOWS
 
 using ::testing::_;
-using ::testing::Return;
-using ::testing::Matcher;
-using ::testing::MatcherCast;
-using ::testing::Property;
-using ::testing::StrEq;
+using ::testing::AllOf;
 using ::testing::AtLeast;
+using ::testing::Eq;
+using ::testing::Matcher;
+using ::testing::Property;
+using ::testing::ResultOf;
+using ::testing::Return;
+using ::testing::StrEq;
 
 using namespace barrier;
 
-inline const Matcher<const IpcMessage&> IpcLogLineMessageEq(const String& s) {
-    const Matcher<const IpcLogLineMessage&> m(
-        Property(&IpcLogLineMessage::logLine, StrEq(s)));
-    return MatcherCast<const IpcMessage&>(m);
+// Pulls the log line out of a message already known to be a log line. Kept as
+// a named function rather than a lambda so the matcher below deduces cleanly on
+// every compiler.
+inline std::string ipc_message_log_line(const IpcMessage& message)
+{
+    return static_cast<const IpcLogLineMessage&>(message).logLine();
+}
+
+// Matches an IpcMessage that is a log line carrying \p s.
+//
+// This used to build a Matcher<const IpcLogLineMessage&> and MatcherCast it to
+// Matcher<const IpcMessage&>. That is a downcast, which MatcherCast does not
+// support -- the conversion has to go the other way -- and newer Google Mock
+// rejects it outright. It was invisible for years because this file only
+// compiles on Windows, and Windows built against Google Mock 1.6 from 2011.
+//
+// Checking the type before downcasting is also what makes the cast safe, which
+// the previous version left to luck.
+inline Matcher<const IpcMessage&> IpcLogLineMessageEq(const String& s) {
+    return AllOf(Property(&IpcMessage::type, Eq(static_cast<UInt8>(kIpcLogLine))),
+                 ResultOf(&ipc_message_log_line, StrEq(s)));
 }
 
 TEST(IpcLogOutputterTests, write_threadingEnabled_bufferIsSent)
