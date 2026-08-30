@@ -536,9 +536,22 @@ class Builder {
     else this.links[existingLinkIdx] = link;
   }
 
-  /** Config::parseScreens, Config.cpp:1254-1289. */
+  /**
+   * Config::parseScreens, Config.cpp:1254-1289, feeding a `std::set<std::string>`
+   * (ordinary, case-sensitive comparator). The set — not the raw token order —
+   * is what's actually stored: every caller immediately hands this set to
+   * IKeyState::KeyInfo::alloc(...,screens), which calls
+   * IKeyState::KeyInfo::join (IKeyState.cpp:120-141) right there at parse
+   * time, before the config is ever re-serialized. join() sorts ascending by
+   * plain string comparison AND — because it iterates the sorted set and
+   * `break`s the instant it sees "*" — collapses the whole list down to just
+   * `["*"]` if a literal `*` token appears anywhere in it, silently dropping
+   * every other screen name. So this must dedupe/sort/collapse here, not
+   * defer it to serialize.ts, or parse() would produce a model no real
+   * `Config` object could ever actually hold.
+   */
   parseScreensArg(s: string, lineNumber: number): string[] {
-    const screens: string[] = [];
+    const screens = new Set<string>();
     let i = 0;
     while (i < s.length) {
       let j = s.indexOf(':', i);
@@ -552,18 +565,19 @@ class Builder {
       }
 
       if (rawName === '*') {
-        screens.push('*');
+        screens.add('*');
       } else if (rawName !== '') {
         const canonical = this.getCanonicalName(rawName);
         if (canonical === undefined) {
           throw new ConfigParseError(lineNumber, `unknown screen name "${rawName}"`);
         }
-        screens.push(canonical);
+        screens.add(canonical);
       }
 
       i = j + 1;
     }
-    return screens;
+    if (screens.has('*')) return ['*'];
+    return [...screens].sort();
   }
 
   toModel(): ConfigModel {

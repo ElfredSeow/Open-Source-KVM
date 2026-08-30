@@ -72,6 +72,26 @@ end
   return path;
 }
 
+/**
+ * Waits for whichever of two conditions happens first.
+ *
+ * Used so a bind failure is noticed immediately instead of burning the whole
+ * readiness timeout before anyone finds out.
+ */
+async function waitForEither(
+  first: () => boolean,
+  second: () => boolean,
+  timeoutMs: number,
+): Promise<'first' | 'second' | 'timeout'> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (first()) return 'first';
+    if (second()) return 'second';
+    if (Date.now() > deadline) return 'timeout';
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 /** Waits until `predicate` is true or the deadline passes. */
 async function waitFor(predicate: () => boolean, timeoutMs: number, what: string): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -86,42 +106,63 @@ async function waitFor(predicate: () => boolean, timeoutMs: number, what: string
 beforeAll(async () => {
   workdir = mkdtempSync(join(tmpdir(), 'kvm-e2e-'));
   const config = writeConfig();
-  barrierPort = await freePort();
-  wsPort = await freePort();
 
-  // barriers drives a real primary screen, so it needs a display. Xvfb gives it
-  // one without requiring a desktop session on the runner.
-  server = spawn(
-    'xvfb-run',
-    [
-      '-a',
-      barriersBin,
-      '-f', // stay in the foreground
-      '--no-restart',
-      '--debug', 'DEBUG1',
-      '--name', SERVER_SCREEN,
-      '--config', config,
-      // Bound explicitly to IPv4: an unqualified ":port" resolves to IPv6 on
-      // some hosts, and a runner without IPv6 then cannot create the socket.
-      '--address', `127.0.0.1:${barrierPort}`,
-      '--ws-listen', `127.0.0.1:${wsPort}`,
-      // The token path has its own unit coverage; leaving it off here keeps the
-      // test focused on the protocol rather than on secret plumbing.
-      '--ws-no-token',
-      '--profile-dir', workdir,
-    ],
-    { stdio: ['ignore', 'pipe', 'pipe'] },
-  );
+  // Asking the OS for a free port and then handing it to another process is a
+  // race: the port is free when we look and can be taken before barriers binds
+  // it. Retry on that specific failure rather than letting an unrelated
+  // collision fail the suite.
+  const ATTEMPTS = 3;
+  for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
+    serverLog.length = 0;
+    barrierPort = await freePort();
+    wsPort = await freePort();
 
-  server.stdout?.on('data', (chunk: Buffer) => serverLog.push(chunk.toString()));
-  server.stderr?.on('data', (chunk: Buffer) => serverLog.push(chunk.toString()));
+    // barriers drives a real primary screen, so it needs a display. Xvfb gives
+    // it one without requiring a desktop session on the runner.
+    server = spawn(
+      'xvfb-run',
+      [
+        '-a',
+        barriersBin,
+        '-f', // stay in the foreground
+        '--no-restart',
+        '--debug', 'DEBUG1',
+        '--name', SERVER_SCREEN,
+        '--config', config,
+        // Bound explicitly to IPv4: an unqualified ":port" resolves to IPv6 on
+        // some hosts, and a runner without IPv6 then cannot create the socket.
+        '--address', `127.0.0.1:${barrierPort}`,
+        '--ws-listen', `127.0.0.1:${wsPort}`,
+        // The token path has its own unit coverage; leaving it off here keeps
+        // the test focused on the protocol rather than on secret plumbing.
+        '--ws-no-token',
+        '--profile-dir', workdir,
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
 
-  await waitFor(
-    () => serverLog.join('').includes('listening for browser clients'),
-    30_000,
-    'the WebSocket listener to come up',
-  );
-}, 60_000);
+    server.stdout?.on('data', (chunk: Buffer) => serverLog.push(chunk.toString()));
+    server.stderr?.on('data', (chunk: Buffer) => serverLog.push(chunk.toString()));
+
+    const ready = await waitForEither(
+      () => serverLog.join('').includes('listening for browser clients'),
+      () => /Address already in use|cannot listen for clients/.test(serverLog.join('')),
+      30_000,
+    );
+
+    if (ready === 'first') {
+      return;
+    }
+
+    server.kill('SIGKILL');
+    server = null;
+    if (attempt === ATTEMPTS) {
+      throw new Error(
+        `barriers could not bind a port after ${ATTEMPTS} attempts\n--- server log ---\n${serverLog.join('')}`,
+      );
+    }
+  }
+}, 120_000);
 
 afterAll(() => {
   server?.kill('SIGTERM');
@@ -165,8 +206,18 @@ describe('browser client against a real barriers', () => {
 
     await new Promise<void>((resolve, reject) => {
       socket.onopen = () => resolve();
-      socket.onerror = () => reject(new Error('WebSocket failed to open'));
-      setTimeout(() => reject(new Error('WebSocket did not open within 10s')), 10_000);
+      socket.onerror = () =>
+        reject(new Error(`WebSocket failed to open\n--- server log ---\n${serverLog.join('')}`));
+      setTimeout(
+        () =>
+          reject(
+            new Error(
+              `WebSocket to 127.0.0.1:${wsPort} did not open within 10s ` +
+                `(readyState=${socket.readyState})\n--- server log ---\n${serverLog.join('')}`,
+            ),
+          ),
+        10_000,
+      );
     });
 
     session.start();

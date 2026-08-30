@@ -180,10 +180,16 @@ export type Condition =
  * `keyDown(mods+key,*)`; anything else is emitted colon-joined. Per
  * IKeyState::KeyInfo::join (IKeyState.cpp:120-141), the C++ side collects
  * screens into a `std::set<std::string>` (ordinary, case-sensitive,
- * *not* CaselessCmp) before joining, so multiple screens are always
- * serialized deduplicated and sorted ascending by that comparator —
- * serialize.ts replicates this even though the source order in the model
- * need not already be sorted.
+ * *not* CaselessCmp) and joins it *at parse time* — the moment
+ * `ConfigReadContext::parseKeystroke`/`parseScreens` builds the `KeyInfo`,
+ * not later when the config is written back out (IKeyState.cpp:52-67 calls
+ * `join()` directly from `KeyInfo::alloc`). So `parse.ts` itself dedupes,
+ * sorts, and collapses a `*`-containing list down to `['*']`
+ * (`Builder.parseScreensArg`) — a value coming out of `parse()` is never
+ * observed unsorted, matching the fact that no real `Config` object can
+ * hold one either. `serialize.ts` applies the same normalization again
+ * only because this field's *type* doesn't forbid a hand-built model from
+ * supplying an unsorted/duplicate/mixed-wildcard array directly.
  */
 export type Action =
   | { readonly kind: 'keyDown' | 'keyUp'; readonly combo: KeyCombo; readonly screens: readonly string[] }

@@ -28,6 +28,9 @@
       <button role="tab" id="tab-session" aria-controls="panel-session" aria-selected="false">
         Session
       </button>
+      <button role="tab" id="tab-config" aria-controls="panel-config" aria-selected="false">
+        Configuration
+      </button>
       <button role="tab" id="tab-log" aria-controls="panel-log" aria-selected="false">
         Protocol log
       </button>
@@ -111,6 +114,29 @@
         <ul class="events" id="events">
           <li class="placeholder">Nothing yet.</li>
         </ul>
+      </section>
+
+      <section id="panel-config" role="tabpanel" aria-labelledby="tab-config" hidden>
+        <p class="hint">
+          Edit a <code>barrier.conf</code> here. Validation uses the same grammar
+          the server enforces, and runs entirely in this page &mdash; nothing is
+          uploaded and no server needs to be running.
+        </p>
+
+        <div class="log-controls">
+          <label class="button-like" for="config-file">Load a file</label>
+          <input id="config-file" type="file" accept=".conf,text/plain" />
+          <button type="button" id="config-format" disabled>Tidy up</button>
+          <button type="button" id="config-copy" disabled>Copy</button>
+          <button type="button" id="config-download" disabled>Download</button>
+        </div>
+
+        <label class="visually-hidden" for="config-text">Configuration file</label>
+        <textarea id="config-text" spellcheck="false" rows="20"></textarea>
+
+        <p class="status" id="config-status" role="status" aria-live="polite"></p>
+
+        <div id="config-summary"></div>
       </section>
 
       <section id="panel-log" role="tabpanel" aria-labelledby="tab-log" hidden>

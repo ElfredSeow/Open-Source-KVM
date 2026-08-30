@@ -8,7 +8,6 @@ import { serialize } from '../src/config/serialize.js';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 const exampleConf = readFileSync(`${repoRoot}doc/barrier.conf.example`, 'utf8');
-const advancedConf = readFileSync(`${repoRoot}doc/barrier.conf.example-advanced`, 'utf8');
 
 const emptyModel: ConfigModel = { address: null, screens: [], links: [], options: {}, rules: [] };
 
@@ -51,10 +50,34 @@ describe('doc/barrier.conf.example', () => {
   });
 });
 
-describe('doc/barrier.conf.example-advanced (known-bad ground truth)', () => {
-  it('is rejected — the shipped doc file has a copy-paste bug: its links/aliases sections reference moe/larry/curly/John-Smiths-MacBook-3.local, none of which its screens section (desktop1/desktop2/laptop) defines (a bug in the doc file itself, config.md file index note, not something this parser should tolerate)', () => {
-    expect(() => parse(advancedConf)).toThrow(ConfigParseError);
-    expect(() => parse(advancedConf)).toThrow(/unknown screen name "moe"/);
+describe('screen names must be declared before they are referenced', () => {
+  // This began as an observation about doc/barrier.conf.example-advanced, whose
+  // links section referenced moe/larry/curly while its screens section declared
+  // desktop1/desktop2/laptop. Running barriers against that file produced the
+  // same rejection, at the same line, with the same wording -- so the file was
+  // simply wrong and has been fixed. The behaviour it demonstrated is kept
+  // here against a config written for the purpose, rather than against a doc
+  // file that should stay valid.
+  const undeclaredInLinks =
+    'section: screens\n\tdesktop1:\n\tlaptop:\nend\n' +
+    'section: links\n\tmoe:\n\t\tright = laptop\nend\n' +
+    'section: options\nend\n';
+
+  const undeclaredInAliases =
+    'section: screens\n\tdesktop1:\nend\n' +
+    'section: links\nend\n' +
+    'section: aliases\n\tsomewhere-else.local:\n\t\tdesktop1\nend\n' +
+    'section: options\nend\n';
+
+  it('rejects a links entry for a screen that was never declared', () => {
+    expect(() => parse(undeclaredInLinks)).toThrow(ConfigParseError);
+    expect(() => parse(undeclaredInLinks)).toThrow(/unknown screen name "moe"/);
+  });
+
+  it('rejects an aliases entry keyed on something that is not a declared screen', () => {
+    // The screen name is the key and its alternative names go underneath, not
+    // the other way round. Both shipped examples had this inverted.
+    expect(() => parse(undeclaredInAliases)).toThrow(ConfigParseError);
   });
 });
 
@@ -509,10 +532,20 @@ describe('hotkey actions', () => {
     expect(model.rules[0]?.activate).toEqual([{ kind: 'keyDown', combo: { modifiers: [], key: 'a' }, screens: ['*'] }]);
   });
 
-  it('parses keyDown with an explicit colon-separated screens list, resolving each to canonical form', () => {
+  it('parses keyDown with an explicit colon-separated screens list, resolving each to canonical form and sorting ascending (the list is fed into a std::set<std::string> at parse time, not just at write time — IKeyState::KeyInfo::alloc calls join() immediately, IKeyState.cpp:52-67, 120-141)', () => {
     const withAlias = 'section: screens\n\tmoe:\n\tlarry:\nend\nsection: aliases\n\tlarry:\n\t\tlar\nend\nsection: options\n';
     const model = parse(`${withAlias}\tkeystroke(F1) = keyDown(a, moe : lar )\nend\n`);
-    expect(model.rules[0]?.activate).toEqual([{ kind: 'keyDown', combo: { modifiers: [], key: 'a' }, screens: ['moe', 'larry'] }]);
+    expect(model.rules[0]?.activate).toEqual([{ kind: 'keyDown', combo: { modifiers: [], key: 'a' }, screens: ['larry', 'moe'] }]);
+  });
+
+  it('dedupes a screens list containing the same canonical screen twice, matching std::set<std::string> insertion semantics', () => {
+    const model = parse(`${withScreens}\tkeystroke(F1) = keyDown(a,larry:moe:larry)\nend\n`);
+    expect(model.rules[0]?.activate).toEqual([{ kind: 'keyDown', combo: { modifiers: [], key: 'a' }, screens: ['larry', 'moe'] }]);
+  });
+
+  it('collapses a screens list containing "*" alongside named screens down to just ["*"], matching IKeyState::KeyInfo::join breaking out of its sorted iteration the instant it sees "*" (IKeyState.cpp:125-131) — the other names are silently dropped by the reference implementation, not an error', () => {
+    const model = parse(`${withScreens}\tkeystroke(F1) = keyDown(a,moe:*:larry)\nend\n`);
+    expect(model.rules[0]?.activate).toEqual([{ kind: 'keyDown', combo: { modifiers: [], key: 'a' }, screens: ['*'] }]);
   });
 
   it('rejects a screens-list entry naming an unknown screen', () => {
@@ -577,7 +610,7 @@ describe('hotkey actions', () => {
     const implicit = parse(`${withScreens}\tconnect() = keyboardBroadcast\nend\n`);
     expect(implicit.rules[0]?.activate).toEqual([{ kind: 'keyboardBroadcast', mode: 'toggle', screens: [] }]);
     const withScreensArg = parse(`${withScreens}\tconnect() = keyboardBroadcast(on,moe:larry)\nend\n`);
-    expect(withScreensArg.rules[0]?.activate).toEqual([{ kind: 'keyboardBroadcast', mode: 'on', screens: ['moe', 'larry'] }]);
+    expect(withScreensArg.rules[0]?.activate).toEqual([{ kind: 'keyboardBroadcast', mode: 'on', screens: ['larry', 'moe'] }]);
   });
 
   it('rejects the dead-code modifier() action (Config.cpp:1131-1141, wrapped in "/* XXX -- not supported */" — never compiled in)', () => {

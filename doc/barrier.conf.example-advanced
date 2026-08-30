@@ -27,29 +27,27 @@ section: screens
 end
 
 section: links
-	# larry is to the right of moe and curly is above moe
-	moe:
-		right = larry
-		up    = curly
+	# desktop1 is the server in the middle.  laptop sits to its left and
+	# desktop2 to its right.
+	desktop1:
+		left  = laptop
+		right = desktop2
 
-	# moe is to the left of larry and curly is above larry.
-	# note that curly is above both moe and larry and moe
-	# and larry have a symmetric connection (they're in
-	# opposite directions of each other).
-	larry:
-		left  = moe
-		up    = curly
+	# links are not implied in both directions, so each screen states the
+	# way back as well.
+	laptop:
+		right = desktop1
 
-	# larry is below curly.  if you move up from moe and then
-	# down, you'll end up on larry.
-	curly:
-		down  = larry
+	desktop2:
+		left  = desktop1
 end
 
 # The aliases section is to map the full names of the computers to their logical names used in the screens section
 # One way to find the actual name of a computer is to run hostname from a command window
 section: aliases
-	# Laptop is actually known as John-Smiths-MacBook-3.local
-	John-Smiths-MacBook-3.local:
-		desktop2
+	# The screen name comes first and its other names are listed underneath,
+	# not the other way round.  Here the machine called laptop reports its
+	# hostname as John-Smiths-MacBook-3.local.
+	laptop:
+		John-Smiths-MacBook-3.local
 end

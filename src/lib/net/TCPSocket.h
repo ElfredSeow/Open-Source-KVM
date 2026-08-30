@@ -63,6 +63,28 @@ public:
     virtual std::unique_ptr<ISocketMultiplexerJob> newJob();
 
 protected:
+    //! Tag for the constructor that does not start servicing the socket.
+    enum class DeferServicing { yes };
+
+    //! Construct around an accepted socket without registering it yet.
+    /*!
+    The ordinary ArchSocket constructor hands the socket to the multiplexer
+    before it returns, and the multiplexer services sockets on its own thread.
+    For a subclass that adds state of its own, that is a race: while the derived
+    constructor is still running, the object's dynamic type is still TCPSocket,
+    so a doRead() from the multiplexer thread dispatches to TCPSocket::doRead()
+    and consumes bytes the subclass needed to see -- WebSocketSocket's HTTP
+    upgrade request among them.
+
+    A subclass uses this constructor and calls beginServicing() as the last
+    statement of its own constructor.
+    */
+    TCPSocket(IEventQueue* events, SocketMultiplexer* socketMultiplexer, ArchSocket socket,
+              DeferServicing);
+
+    //! Registers this socket with the multiplexer. Call once fully constructed.
+    void                beginServicing();
+
     enum EJobResult {
         kBreak = -1,    //!< Break the Job chain
         kRetry,            //!< Retry the same job

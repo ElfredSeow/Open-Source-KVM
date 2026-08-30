@@ -9,6 +9,7 @@
 import { type BarrierMessage, describeMessage } from '../protocol/messages.js';
 import { BarrierSession, type SessionPhase } from '../protocol/session.js';
 import { WebSocketTransport, type TransportState } from '../transport/websocket.js';
+import { startConfigStudio } from './configStudio.js';
 import { byId, el } from './dom.js';
 
 /** Keeps the log bounded; a busy session produces thousands of lines an hour. */
@@ -57,6 +58,7 @@ export function start(): void {
   version.textContent = typeof __APP_VERSION__ === 'string' ? `v${__APP_VERSION__}` : '';
 
   setUpTabs();
+  startConfigStudio();
 
   const form = byId<HTMLFormElement>('connect-form');
   const addressInput = byId<HTMLInputElement>('address');

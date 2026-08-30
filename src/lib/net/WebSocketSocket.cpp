@@ -38,11 +38,17 @@ const std::size_t MAX_INPUT_BUFFER_SIZE = 1024 * 1024;
 
 WebSocketSocket::WebSocketSocket(IEventQueue* events, SocketMultiplexer* socketMultiplexer,
                                  ArchSocket socket, ws::HandshakeConfig config) :
-    TCPSocket(events, socketMultiplexer, socket),
+    TCPSocket(events, socketMultiplexer, socket, DeferServicing::yes),
     handshake_(std::move(config)),
     // We are always the server, so every frame the peer sends must be masked.
     parser_(true)
 {
+    // Only now that handshake_ and parser_ exist, and the vtable points here,
+    // is it safe for the multiplexer thread to call doRead(). Registering any
+    // earlier let TCPSocket::doRead() consume the HTTP upgrade request as if it
+    // were Barrier protocol, which showed up as a connection that never
+    // completed its handshake.
+    beginServicing();
 }
 
 WebSocketSocket::~WebSocketSocket() = default;
@@ -55,6 +61,26 @@ void WebSocketSocket::queue_raw(const std::vector<UInt8>& bytes)
 void WebSocketSocket::queue_raw(const std::string& bytes)
 {
     raw_out_.insert(raw_out_.end(), bytes.begin(), bytes.end());
+}
+
+void WebSocketSocket::flush_raw()
+{
+    while (!raw_out_.empty()) {
+        int wrote = 0;
+        try {
+            wrote = static_cast<int>(
+                ARCH->writeSocket(getSocket(), raw_out_.data(), raw_out_.size()));
+        }
+        catch (XArchNetwork&) {
+            // Leave the remainder for doWrite(); the service loop reports the
+            // error through its own handlers.
+            return;
+        }
+        if (wrote <= 0) {
+            return;
+        }
+        raw_out_.erase(raw_out_.begin(), raw_out_.begin() + wrote);
+    }
 }
 
 void WebSocketSocket::fail(ws::CloseCode code, const std::string& reason)
@@ -231,9 +257,38 @@ TCPSocket::EJobResult WebSocketSocket::doRead()
         sendEvent(m_events->forIStream().inputReady());
     }
 
-    // A refused upgrade or a protocol violation still needs its response
-    // written, so ask for a new job (which will carry write interest) rather
-    // than breaking the chain immediately.
+    // Push the handshake response, a Pong, or a Close out now rather than
+    // waiting to be scheduled for writing. See flush_raw() for why waiting is
+    // not safe.
+    flush_raw();
+
+    if (raw_out_.empty() && fatal_) {
+        // The rejection has been delivered; let the connection go.
+        sendEvent(m_events->forISocket().disconnected());
+        m_connected = false;
+    }
+
+    // Drain application output for the same reason, and one more besides: the
+    // moment the upgrade completes, ClientProxyUnknown's Hello is already
+    // sitting in m_outputBuffer, and the browser will not send anything else
+    // until it arrives. If the job installed for this socket has no write
+    // interest -- which the race described on flush_raw() can cause -- there is
+    // no later event to re-arm it, and both ends wait for each other forever.
+    while (state_ == State::Open &&
+           (m_outputBuffer.getSize() > 0 || !pending_frame_.empty())) {
+        const std::size_t before = pending_frame_.size() - pending_frame_written_;
+        const UInt32 buffered = m_outputBuffer.getSize();
+
+        doWrite();
+
+        // Stop as soon as a pass stops making progress, so a socket that will
+        // not accept more data does not spin here.
+        if (m_outputBuffer.getSize() == buffered &&
+            pending_frame_.size() - pending_frame_written_ == before) {
+            break;
+        }
+    }
+
     return kNew;
 }
 
@@ -242,11 +297,7 @@ TCPSocket::EJobResult WebSocketSocket::doWrite()
     // Control bytes and the handshake response jump the queue: they are already
     // framed (or must not be framed at all) and are small.
     if (!raw_out_.empty()) {
-        const int wrote = static_cast<int>(
-            ARCH->writeSocket(getSocket(), raw_out_.data(), raw_out_.size()));
-        if (wrote > 0) {
-            raw_out_.erase(raw_out_.begin(), raw_out_.begin() + wrote);
-        }
+        flush_raw();
         if (raw_out_.empty() && fatal_) {
             // The rejection has been delivered; let the connection go.
             sendEvent(m_events->forISocket().disconnected());

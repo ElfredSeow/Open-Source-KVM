@@ -88,6 +88,19 @@ private:
     void queue_raw(const std::vector<UInt8>& bytes);
     void queue_raw(const std::string& bytes);
 
+    //! Writes as much of raw_out_ as the socket will take, right now.
+    /*!
+    Called at the end of doRead() rather than left to doWrite(), because write
+    interest is not reliable enough to carry the handshake response.
+    TCPSocket::write() calls newJob() outside the mutex, so a Hello queued by
+    ClientProxyUnknown on the main thread can install a read-only job that
+    overwrites the write-interested one this class just asked for. For ordinary
+    output that is harmless -- the next write re-arms it -- but nothing writes
+    again after the 101, so the response would sit in the buffer and the browser
+    would wait at CONNECTING until it gave up.
+    */
+    void flush_raw();
+
     void fail(barrier::websocket::CloseCode code, const std::string& reason);
 
     State state_ = State::Handshaking;

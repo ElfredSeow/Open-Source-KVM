@@ -33,7 +33,10 @@ section: links
 end
 
 section: aliases
-	# The "real" name of iMac is John-Smiths-iMac-3.local. If we wanted we could remove this alias and instead use John-Smiths-iMac-3.local everywhere iMac is above. Hopefully it should be easy to see why using an alias is nicer
-	John-Smiths-iMac-3.local:
-		iMac
+	# The screen name comes first and its other names are listed underneath.
+	# The machine called iMac above reports its hostname as
+	# John-Smiths-iMac-3.local; the alias is what lets the short name be used
+	# everywhere else in this file.
+	iMac:
+		John-Smiths-iMac-3.local
 end
