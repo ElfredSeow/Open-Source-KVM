@@ -307,20 +307,21 @@ include_directories("${CMAKE_SOURCE_DIR}/ext/gulrak-filesystem/include")
 #
 # OpenSSL
 #
-if (${CMAKE_SYSTEM_NAME} MATCHES "Windows")
-    set (OPENSSL_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/ext/openssl/windows)
-    if (CMAKE_SIZEOF_VOID_P EQUAL 8)
-        set (OPENSSL_ROOT "${OPENSSL_ROOT}/x64")
-    else()
-        set (OPENSSL_ROOT "${OPENSSL_ROOT}/x86")
-    endif()
+# Resolved through find_package so that OPENSSL_ROOT_DIR is honoured on every
+# platform. That matters for CI, which installs a supported OpenSSL and points
+# at it, and it replaces the copy of OpenSSL 1.0.2l (May 2017) that this tree
+# used to vendor under ext/openssl and link into every Windows build. That
+# branch has been end-of-life since December 2019 and carries a long list of
+# published vulnerabilities; shipping it was a standing liability.
+#
+find_package (OpenSSL)
 
-    include_directories (BEFORE SYSTEM ${OPENSSL_ROOT}/include)
-    set (OPENSSL_LIBS
-        ${OPENSSL_ROOT}/lib/libeay32.lib
-        ${OPENSSL_ROOT}/lib/ssleay32.lib
-    )
+if (OPENSSL_FOUND)
+    include_directories (BEFORE SYSTEM ${OPENSSL_INCLUDE_DIR})
+    set (OPENSSL_LIBS OpenSSL::SSL OpenSSL::Crypto)
 elseif (${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
+    # Fallbacks for macOS package managers that do not register with CMake.
+    # Reached only when find_package came up empty.
     find_program(APT_PROGRAM "apt")
     find_program(BREW_PROGRAM "brew")
     find_program(PORT_PROGRAM "port")
@@ -344,18 +345,8 @@ elseif (${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
             ${OPENSSL_ROOT}/lib/libcrypto.a
             z
         )
-    elseif (IS_DIRECTORY /usr/local/opt/openssl AND BREW_PROGRAM)
-        # brew
-        set (OPENSSL_ROOT /usr/local/opt/openssl)
-
-        include_directories (BEFORE SYSTEM ${OPENSSL_ROOT}/include)
-
-        set (OPENSSL_LIBS
-            ${OPENSSL_ROOT}/lib/libssl.a
-            ${OPENSSL_ROOT}/lib/libcrypto.a
-        )
     elseif (IS_DIRECTORY /opt/homebrew/opt/openssl AND BREW_PROGRAM)
-        # brew
+        # brew on Apple silicon
         set (OPENSSL_ROOT /opt/homebrew/opt/openssl)
 
         include_directories (BEFORE SYSTEM ${OPENSSL_ROOT}/include)
@@ -364,19 +355,27 @@ elseif (${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
             ${OPENSSL_ROOT}/lib/libssl.a
             ${OPENSSL_ROOT}/lib/libcrypto.a
         )
-    endif()
+    elseif (IS_DIRECTORY /usr/local/opt/openssl AND BREW_PROGRAM)
+        # brew on Intel
+        set (OPENSSL_ROOT /usr/local/opt/openssl)
 
-elseif (${CMAKE_SYSTEM_NAME} MATCHES "Linux")
-    set (OPENSSL_LIBS ssl crypto)
-else()
-    find_library (lib_ssl ssl)
-    find_library (lib_crypto crypto)
-    if (NOT lib_ssl)
-        message(FATAL_ERROR "openssl library not found")
-    elseif (NOT lib_crypto)
-        message(FATAL_ERROR "crypto library not found")
+        include_directories (BEFORE SYSTEM ${OPENSSL_ROOT}/include)
+
+        set (OPENSSL_LIBS
+            ${OPENSSL_ROOT}/lib/libssl.a
+            ${OPENSSL_ROOT}/lib/libcrypto.a
+        )
+    else()
+        message (FATAL_ERROR
+            "OpenSSL not found. Install it (brew install openssl@3) or set "
+            "-DOPENSSL_ROOT_DIR=<path>.")
     endif()
-    set (OPENSSL_LIBS ${lib_ssl} ${lib_crypto})
+else()
+    message (FATAL_ERROR
+        "OpenSSL not found. Install the OpenSSL development package for your "
+        "platform, or set -DOPENSSL_ROOT_DIR=<path>. On Windows, "
+        "\"choco install openssl\" followed by "
+        "-DOPENSSL_ROOT_DIR=\"C:/Program Files/OpenSSL-Win64\" works.")
 endif()
 
 #
