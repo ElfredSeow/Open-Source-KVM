@@ -1,9 +1,20 @@
 cmake_minimum_required (VERSION 3.10)
 
-set (BARRIER_VERSION_MAJOR 2)
-set (BARRIER_VERSION_MINOR 4)
-set (BARRIER_VERSION_PATCH 0)
-set (BARRIER_VERSION_STAGE "release")
+# The project's own version. Guarded so a caller can override any component
+# with -D: these were unconditional, which made every -D silently ineffective
+# and left release builds reporting the version of the previous release.
+if (NOT DEFINED BARRIER_VERSION_MAJOR)
+    set (BARRIER_VERSION_MAJOR 2)
+endif()
+if (NOT DEFINED BARRIER_VERSION_MINOR)
+    set (BARRIER_VERSION_MINOR 4)
+endif()
+if (NOT DEFINED BARRIER_VERSION_PATCH)
+    set (BARRIER_VERSION_PATCH 0)
+endif()
+if (NOT DEFINED BARRIER_VERSION_STAGE)
+    set (BARRIER_VERSION_STAGE "release")
+endif()
 
 #
 # Barrier Version

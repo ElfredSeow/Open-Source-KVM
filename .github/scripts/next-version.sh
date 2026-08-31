@@ -15,8 +15,21 @@ set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
+# A tag-triggered run releases the tag that was pushed rather than computing
+# the next one: the decision was already made by whoever pushed it.
+if [ -n "${FORCED_TAG:-}" ]; then
+    forced_version="${FORCED_TAG#v}"
+    forced_version="${forced_version%%-*}"   # strip any -rc.N suffix
+fi
+
 # Highest existing v-tag, by version order rather than commit date.
-previous_tag="$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n1 || true)"
+#
+# Pre-release tags are excluded on purpose. Git's version sort places
+# "v2.5.0-rc.1" *above* "v2.5.0" unless versionsort.suffix is configured, so
+# counting them here would make the release after a release candidate bump
+# from the candidate rather than from the last real release.
+previous_tag="$(git tag --list 'v[0-9]*' --sort=-v:refname |
+                grep -v -- '-' | head -n1 || true)"
 
 if [ -n "$previous_tag" ]; then
     base="${previous_tag#v}"
@@ -58,6 +71,21 @@ fi
 
 tag="v${version}"
 
+# PRERELEASE=true turns the computed version into the next unused release
+# candidate for it: v2.5.0 -> v2.5.0-rc.1, or -rc.2 if that already exists.
+# The version itself keeps its plain form so the built binaries still report
+# the release they are a candidate for.
+if [ "${PRERELEASE:-false}" = "true" ]; then
+    rc=1
+    while git rev-parse -q --verify "refs/tags/v${version}-rc.${rc}" >/dev/null 2>&1; do
+        rc=$((rc + 1))
+    done
+    tag="v${version}-rc.${rc}"
+    # A candidate is worth cutting even when the base version has no new
+    # commits behind it -- it is being cut from a branch, not from master.
+    releasable=true
+fi
+
 # A tag can already exist if a release run was retried; make that non-fatal by
 # surfacing it rather than colliding on push.
 if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null 2>&1; then
@@ -70,6 +98,16 @@ emit() {
         printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"
     fi
 }
+
+if [ -n "${FORCED_TAG:-}" ]; then
+    version="$forced_version"
+    tag="$FORCED_TAG"
+    releasable=true
+    # The previous tag is whatever real release precedes this one, so the
+    # notes cover the right range even for a candidate cut off a branch.
+    previous_tag="$(git tag --list 'v[0-9]*' --sort=-v:refname |
+                    grep -v -- '-' | grep -v -x "$FORCED_TAG" | head -n1 || true)"
+fi
 
 emit version "$version"
 emit tag "$tag"

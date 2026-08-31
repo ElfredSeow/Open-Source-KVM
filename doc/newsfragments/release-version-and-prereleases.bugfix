@@ -1,0 +1,9 @@
+Release builds now report the version they are released as. `cmake/Version.cmake`
+set the version unconditionally, so the `-D` the release workflow passed had no
+effect and published binaries carried the previous release's number. The version
+components are also overridable now, which is what made the override work.
+
+Pushing a `v*` tag cuts the release for that tag, from whatever branch it points
+at, so a release candidate can be published without merging to master. Tags with
+a suffix (`v2.5.0-rc.1`) are marked as pre-releases, and are ignored when working
+out what the next real version should be.

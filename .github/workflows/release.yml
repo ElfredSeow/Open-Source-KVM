@@ -4,6 +4,12 @@ name: Release
 # workflow's *conclusion*, not the push itself, so a release can only ever be
 # cut from a commit whose full test matrix passed.
 on:
+  # Pushing a version tag releases exactly that tag, from whatever branch it
+  # points at. This is the route for a release candidate cut off a branch,
+  # and it works before the workflow exists on the default branch -- a tag
+  # push runs the workflow as it stands at the tag.
+  push:
+    tags: ['v[0-9]*']
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -15,6 +21,14 @@ on:
     - cron: '0 6 * * *'
   workflow_dispatch:
     inputs:
+      ref:
+        description: 'Branch or commit to release'
+        type: string
+        default: master
+      prerelease:
+        description: 'Cut a release candidate (-rc.N), marked pre-release'
+        type: boolean
+        default: false
       force:
         description: 'Cut a release even if no new commits are detected'
         type: boolean
@@ -31,6 +45,7 @@ jobs:
   decide:
     name: Decide next version
     if: >-
+      github.event_name == 'push' ||
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'schedule' ||
       (github.event.workflow_run.conclusion == 'success' &&
@@ -52,20 +67,39 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ]; then
+            # The tag names the commit, but it still has to be a commit CI has
+            # passed on: a tag is easy to push and a release nobody has tested
+            # is worse than no release.
+            head='${{ github.sha }}'
+            conclusion="$(gh run list --workflow=ci.yml --limit 40 \
+                            --json headSha,conclusion,status \
+                            --jq "[.[] | select(.headSha == \"$head\")][0].conclusion // \"none\"")"
+            echo "tag ${{ github.ref_name }} points at $head, latest CI conclusion: $conclusion"
+            if [ "$conclusion" != "success" ]; then
+              echo "::error::${{ github.ref_name }} points at a commit with no successful CI run."
+              exit 1
+            fi
+            echo "sha=$head" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "${{ github.event_name }}" = "workflow_run" ]; then
             echo "sha=${{ github.event.workflow_run.head_sha }}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          # schedule / workflow_dispatch: release master's head, but only if the
-          # most recent CI run for that exact commit succeeded.
-          head="$(gh api "repos/$GH_REPO/commits/master" --jq '.sha')"
-          conclusion="$(gh run list --workflow=ci.yml --branch=master --limit 20 \
+          # schedule / workflow_dispatch: release the head of the requested ref
+          # (master unless asked otherwise), but only if the most recent CI run
+          # for that exact commit succeeded. A release nobody has tested is
+          # worse than no release.
+          ref="${{ inputs.ref || 'master' }}"
+          head="$(gh api "repos/$GH_REPO/commits/$ref" --jq '.sha')"
+          conclusion="$(gh run list --workflow=ci.yml --limit 40 \
                           --json headSha,conclusion,status \
                           --jq "[.[] | select(.headSha == \"$head\")][0].conclusion // \"none\"")"
-          echo "master head $head, latest CI conclusion: $conclusion"
+          echo "$ref head $head, latest CI conclusion: $conclusion"
           if [ "$conclusion" != "success" ] && [ "${{ inputs.force || false }}" != "true" ]; then
-            echo "::notice::Master head has no successful CI run; not releasing."
+            echo "::notice::$ref head has no successful CI run; not releasing."
             echo "sha=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -81,6 +115,9 @@ jobs:
       - name: Compute version
         id: v
         if: steps.sha.outputs.sha != ''
+        env:
+          PRERELEASE: ${{ inputs.prerelease || false }}
+          FORCED_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
         run: bash .github/scripts/next-version.sh
 
       - name: Summary
@@ -151,10 +188,16 @@ jobs:
         if: runner.os == 'Windows'
 
       - name: Build
+        # The version is split into its components because that is what
+        # cmake/Version.cmake consumes; passing the whole string to a single
+        # variable left the binaries reporting the previous release's number.
         run: |
+          IFS=. read -r v_major v_minor v_patch <<<"${{ needs.decide.outputs.version }}"
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DBARRIER_BUILD_GUI=OFF -DBARRIER_BUILD_INSTALLER=OFF -DBARRIER_BUILD_TESTS=OFF \
-            -DBARRIER_VERSION_PATCH_OVERRIDE=${{ needs.decide.outputs.version }}
+            -DBARRIER_VERSION_MAJOR="$v_major" \
+            -DBARRIER_VERSION_MINOR="$v_minor" \
+            -DBARRIER_VERSION_PATCH="$v_patch"
           cmake --build build --parallel
         shell: bash
 
@@ -248,11 +291,26 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
+          tag='${{ needs.decide.outputs.tag }}'
+
           git config user.name  'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
-          git tag -a "${{ needs.decide.outputs.tag }}" -m "${{ needs.decide.outputs.tag }}"
-          git push origin "${{ needs.decide.outputs.tag }}"
-          gh release create "${{ needs.decide.outputs.tag }}" \
-            --title "${{ needs.decide.outputs.tag }}" \
+
+          # A tag-triggered run is releasing a tag that already exists.
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "$tag already exists; releasing it as-is"
+          else
+            git tag -a "$tag" -m "$tag"
+            git push origin "$tag"
+          fi
+
+          # Anything with a suffix (v2.5.0-rc.1) is a candidate, not a release.
+          prerelease=''
+          case "$tag" in *-*) prerelease='--prerelease' ;; esac
+
+          gh release create "$tag" \
+            --title "$tag" \
             --notes-file NOTES.md \
+            $prerelease \
             artifacts/*
