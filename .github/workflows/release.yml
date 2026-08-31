@@ -25,6 +25,15 @@ on:
         description: 'Branch or commit to release'
         type: string
         default: master
+      tag:
+        description: >-
+          Exact tag to publish (e.g. v2.5.0). Leave empty to compute the
+          next version normally. Use this to retry a tag whose publish step
+          failed after the tag itself was already pushed -- publish is
+          idempotent about the tag (it releases an existing one as-is) but
+          the version would otherwise be recomputed as a bump past it.
+        type: string
+        default: ''
       prerelease:
         description: 'Cut a release candidate (-rc.N), marked pre-release'
         type: boolean
@@ -117,7 +126,7 @@ jobs:
         if: steps.sha.outputs.sha != ''
         env:
           PRERELEASE: ${{ inputs.prerelease || false }}
-          FORCED_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+          FORCED_TAG: ${{ (github.event_name == 'push' && github.ref_name) || inputs.tag || '' }}
         run: bash .github/scripts/next-version.sh
 
       - name: Summary
