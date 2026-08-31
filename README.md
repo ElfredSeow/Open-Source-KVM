@@ -1,6 +1,9 @@
 # Barrier
 
 Eliminate the barrier between your machines.
+
+**New here and just want it running? See the [Quick Start guide](QUICKSTART.md)** — download, extract, run, no coding or building required.
+
 Find [releases for windows and macOS here](https://github.com/debauchee/barrier/releases).
 Your distro probably already has barrier packaged for it, see [distro specific packages](#distro-specific-packages)
 below for a list. Alternatively, we also provide a [flatpak](https://github.com/flathub/com.github.debauchee.barrier)
