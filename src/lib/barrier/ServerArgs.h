@@ -35,11 +35,22 @@ public:
     String                m_screenChangeScript;
     bool check_client_certificates = true;
 
-    //! Address for the browser-facing WebSocket listener; empty disables it.
+    //! True when --ws-listen was given, whether or not it named an address.
+    /*!
+    Separate from ws_listen_address because the address is optional: bare
+    --ws-listen means "work it out from this machine's network", which leaves
+    the spec empty while still asking for a listener.
+    */
+    bool ws_listen_enabled = false;
+
+    //! Address for the browser-facing WebSocket listener; empty means auto.
     /*!
     Kept separate from m_barrierAddress because the WebSocket listener is an
     additional endpoint rather than a replacement: existing native clients keep
     connecting to the usual port and the browser console connects here.
+
+    Empty with ws_listen_enabled set binds every interface on the default
+    port, which is what bare --ws-listen and --ws-listen auto both produce.
     */
     String ws_listen_address;
 

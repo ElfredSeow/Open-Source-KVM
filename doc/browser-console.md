@@ -30,38 +30,63 @@ below for exactly what that leaves out.
 
 ## Quick start
 
-1. Build and run the server as usual, adding `--ws-listen` with the address
-   and port to listen for browser clients on:
+1. Build and run the server as usual, adding `--ws-listen`:
 
    ```sh
-   barriers -f --config my.conf --ws-listen 127.0.0.1:24801
+   barriers -f --config my.conf --ws-listen
    ```
 
-   `--ws-listen` takes an address the same way `--address` does — hostname
-   and/or `:port` — and opens a *second*, independent listener alongside the
-   normal TCP one, so existing native clients are unaffected
-   (`src/lib/barrier/ArgParser.cpp:71-74`, `src/lib/barrier/ServerApp.cpp:710-753`).
-   If you omit the port, the listener falls back to `kDefaultPort + 1`
-   (`src/lib/barrier/protocol_types.h:39`, `src/lib/barrier/ServerApp.cpp:734`)
-   — **24801**, the same value used as the placeholder above and as the
-   browser console's own default form value. Pass an explicit port if you
-   want a different one.
+   With no address, the listener binds every interface on `kDefaultPort + 1`
+   (`src/lib/barrier/protocol_types.h:39`) — **24801** — and the server works
+   out which addresses it can be reached at, so there is nothing to look up.
+   `--ws-listen auto` means the same thing.
 
-2. On startup the server prints the endpoint it is listening on and, unless
-   you disabled authentication, a random token. For
-   `--ws-listen 127.0.0.1:24801`:
+   To pin it down, pass any of:
+
+   | Form | Binds |
+   | --- | --- |
+   | `--ws-listen` or `--ws-listen auto` | every interface, port 24801 |
+   | `--ws-listen 24888` | every interface, port 24888 |
+   | `--ws-listen :24888` | every interface, port 24888 |
+   | `--ws-listen 192.168.1.42:24801` | that address only |
+   | `--ws-listen 127.0.0.1:24801` | this machine only |
+
+   A bare port is spelled out because `NetworkAddress` splits on a colon and
+   would otherwise read `24888` as a hostname
+   (`src/lib/net/NetworkAddress.cpp:59-95`); `openWebSocketListener()` rewrites
+   it to `:24888` first.
+
+   Either way this is a *second*, independent listener alongside the normal TCP
+   one, so existing native clients are unaffected.
+
+2. On startup the server prints every address the listener can be reached at
+   and, unless you disabled authentication, a random token:
 
    ```
-   listening for browser clients on ws://127.0.0.1:24801
+   listening for browser clients on port 24801
+     reachable at 192.168.1.42:24801
+     reachable at 127.0.0.1:24801
    browser connection token: <random>
-   open the console, enter 127.0.0.1:24801 as the server address, and paste the token above
+   open the console, enter one of the addresses above as the server address, and paste the token
    ```
 
-   The address is printed in the form the console's **Server address** field
-   expects, so it can be copied across as-is. (`getHostname()` carries no
-   port, so `openWebSocketListener()` pairs it with `getPort()`; an earlier
-   revision printed the host alone and sent the browser to port 80. The
-   end-to-end suite asserts the port is present.)
+   The list comes from the host's own interfaces
+   (`barrier::local_network_addresses()`, `src/lib/net/LocalInterfaces.cpp`),
+   with the addresses other machines can reach first and loopback last — the
+   first line is the one to use from a phone or a second computer, the last
+   works only on the machine itself. IPv6 link-local (`fe80::/10`) and IPv4
+   link-local (`169.254.0.0/16`) addresses are left out: the first needs a
+   scope id to work at all, and the second means DHCP failed.
+
+   Each address is printed in the form the console's **Server address** field
+   expects, port included, so it can be copied across as-is. (`getHostname()`
+   carries no port; an earlier revision printed the host alone and sent the
+   browser to port 80. The end-to-end suite asserts the port is present.)
+
+   A listener bound to every interface is reachable from your network, which
+   is the point — but it also means the token is what stands between a
+   stranger on that network and your keyboard. `--ws-no-token` on such a
+   listener is warned about at startup.
 
    That token is a bearer secret, generated fresh each run
    (`barrier::websocket::generate_token()`,
@@ -75,7 +100,28 @@ below for exactly what that leaves out.
    Barrier port), a screen name that matches an entry in the server's
    `section: screens` block, and the token from step 2. Check "Use TLS" only
    if the server is reachable over `wss://` (see [Security](#security)
-   below). Submit, and the console runs the same handshake a native client
+   below).
+
+   Three things fill the form in for you, in this order of precedence
+   (`web/src/ui/connectionHints.ts`):
+
+   * **A link.** `?address=`, `?name=` and `?token=` are read from the query
+     string, so the details from step 2 can be sent to a phone as one link
+     instead of typed on a touch keyboard. The token is removed from the
+     address bar the moment it is read — it is a bearer secret for a
+     machine's keyboard, and a URL carrying one would otherwise persist in
+     history and in any bookmark. `?server=` and `?screen=` are accepted as
+     aliases.
+   * **What you used last**, from `localStorage`. The token is deliberately
+     never stored.
+   * **The page's own host**, when the console is served from a loopback,
+     `.local`, or private-range address — that is, from a machine on your own
+     network, where its host is almost certainly the server's too. The
+     suggestion uses port 24801, not the port the page was served from. From
+     a public origin nothing is guessed, because there the page's host says
+     nothing about where your server is.
+
+   Submit, and the console runs the same handshake a native client
    would: Hello, HelloBack, a geometry exchange, then `DSOP` ends the
    handshake and input starts flowing (`web/src/protocol/session.ts:1-16`).
 

@@ -17,6 +17,8 @@
 
 #include "barrier/ArgParser.h"
 
+#include <cstring>
+
 #include "barrier/StreamChunker.h"
 #include "barrier/App.h"
 #include "barrier/ServerArgs.h"
@@ -68,9 +70,20 @@ ArgParser::parseServerArgs(ServerArgs& args, int argc, const char* const* argv)
         else if (isArg(i, argc, argv, nullptr, "--disable-client-cert-checking")) {
             args.check_client_certificates = false;
         }
-        else if (isArg(i, argc, argv, NULL, "--ws-listen", 1)) {
-            // enable the browser-facing WebSocket listener
-            args.ws_listen_address = argv[++i];
+        else if (isArg(i, argc, argv, NULL, "--ws-listen")) {
+            // Enable the browser-facing WebSocket listener. The address is
+            // optional: given alone, or as "auto", the listener binds every
+            // interface on the default port and the server reports the
+            // addresses a browser can reach it at. A following argument is
+            // only consumed when it looks like an address rather than the
+            // next option.
+            args.ws_listen_enabled = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') {
+                const char* value = argv[++i];
+                if (std::strcmp(value, "auto") != 0) {
+                    args.ws_listen_address = value;
+                }
+            }
         }
         else if (isArg(i, argc, argv, NULL, "--ws-allow-origin", 1)) {
             // may be repeated to allow several origins

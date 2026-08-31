@@ -95,6 +95,14 @@ public:
 
     //! Opens the browser-facing WebSocket listener, or NULL if not configured.
     ClientListener* openWebSocketListener();
+
+    //! Logs every address the browser console can reach the listener at.
+    /*!
+    A wildcard bind accepts on every interface, so the useful thing to report
+    is each interface's own address rather than the wildcard.
+    */
+    void reportWebSocketEndpoints(const NetworkAddress& address,
+                                  const std::string& auth_token);
     Server* openServer(Config& config, PrimaryClient* primaryClient);
     void handleNoClients(const Event&, void*);
     bool startServer();

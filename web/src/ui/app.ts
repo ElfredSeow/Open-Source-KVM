@@ -11,6 +11,7 @@ import { BarrierSession, type SessionPhase } from '../protocol/session.js';
 import { WebSocketTransport, type TransportState } from '../transport/websocket.js';
 import { startConfigStudio } from './configStudio.js';
 import { byId, el } from './dom.js';
+import { readQueryConnection, suggestedAddress } from './connectionHints.js';
 
 /** Keeps the log bounded; a busy session produces thousands of lines an hour. */
 const MAX_LOG_LINES = 2000;
@@ -80,11 +81,15 @@ export function start(): void {
   const logList = byId<HTMLOListElement>('log');
   const followLog = byId<HTMLInputElement>('follow-log');
 
+  // Precedence: what the link says, then what was used last, then a guess
+  // from the page's own host. A link is the most deliberate of the three.
   const stored = loadStored();
-  addressInput.value = stored.address ?? '';
+  const fromQuery = readQueryConnection();
+  addressInput.value = fromQuery.address ?? stored.address ?? suggestedAddress();
   // A name that is not in the server's configuration is refused, so a default
   // that is obviously a placeholder is friendlier than an empty box.
-  nameInput.value = stored.screenName ?? 'browser';
+  nameInput.value = fromQuery.screenName ?? stored.screenName ?? 'browser';
+  tokenInput.value = fromQuery.token ?? '';
   secureInput.checked = stored.secure ?? false;
 
   let transport: WebSocketTransport | null = null;
