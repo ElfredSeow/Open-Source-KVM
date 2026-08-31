@@ -1,0 +1,9 @@
+# Findings gitleaks reports that are not secrets. One entry per fingerprint,
+# so this stays a list of specific decisions rather than a blanket exemption.
+#
+# The WebSocket handshake test sends the example Sec-WebSocket-Key from
+# RFC 6455 section 1.2. It decodes to the ASCII string "the sample nonce" and
+# is published in the RFC itself. The working tree carries a gitleaks:allow
+# annotation; this entry covers the commit that introduced the line before the
+# annotation existed, which a history scan still reaches.
+4a77c95e712ff5f68f9c1167a3768bc4114dc24e:web/e2e/handshake.e2e.ts:generic-api-key:221

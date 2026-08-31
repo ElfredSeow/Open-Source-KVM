@@ -44,6 +44,7 @@
 */
 
 #include "SecureUtils.h"
+#include "base/Log.h"
 #include "base/String.h"
 #include "base/finally.h"
 #include "io/filesystem.h"
@@ -55,6 +56,13 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+#include <mutex>
 #include <stdexcept>
 
 #if SYSAPI_WIN32
@@ -156,6 +164,98 @@ FingerprintData get_pem_file_cert_fingerprint(const std::string& path, Fingerpri
     return get_ssl_cert_fingerprint(cert, type);
 }
 
+namespace {
+
+//! Process id, for a temporary filename no other process will pick.
+long current_process_id()
+{
+#ifdef _WIN32
+    return static_cast<long>(::_getpid());
+#else
+    return static_cast<long>(::getpid());
+#endif
+}
+
+} // namespace
+
+bool is_certificate_valid(const barrier::fs::path& path)
+{
+    auto* fp = fopen_utf8_path(path, "r");
+    if (!fp) {
+        return false;
+    }
+    auto file_close = finally([fp]() { std::fclose(fp); });
+
+    auto* cert = PEM_read_X509(fp, nullptr, nullptr, nullptr);
+    if (!cert) {
+        return false;
+    }
+    auto cert_free = finally([cert]() { X509_free(cert); });
+
+    auto* pubkey = X509_get_pubkey(cert);
+    if (!pubkey) {
+        return false;
+    }
+    auto pubkey_free = finally([pubkey]() { EVP_PKEY_free(pubkey); });
+
+    auto type = EVP_PKEY_type(EVP_PKEY_id(pubkey));
+    if (type != EVP_PKEY_RSA && type != EVP_PKEY_DSA) {
+        return false;
+    }
+
+    // Barrier installations from before the key size was raised may still have
+    // a 1024-bit key sitting on disk; regenerate rather than use it.
+    return EVP_PKEY_bits(pubkey) >= 2048;
+}
+
+bool ensure_ssl_certificate(const barrier::fs::path& path)
+{
+    if (path.empty()) {
+        LOG((CLOG_ERR "no ssl certificate path configured"));
+        return false;
+    }
+
+    // Serialises the check-then-act below. Both the listen socket's accept path
+    // and the client's connect path call this, on different threads, and
+    // without the lock two of them could each see no certificate and each start
+    // writing one to the same file.
+    static std::mutex generate_mutex;
+    std::lock_guard<std::mutex> lock{generate_mutex};
+
+    if (fs::is_regular_file(path) && is_certificate_valid(path)) {
+        return true;
+    }
+
+    // A mutex only covers this process. barriers and barrierc share a profile
+    // directory and can be started together, so the certificate is written to a
+    // private temporary file and moved into place: a rename within a directory
+    // is atomic, so a concurrent reader sees either the old file or the new
+    // one, never a half-written PEM.
+    const auto temp_path = fs::path{path}.concat(".tmp." + std::to_string(current_process_id()));
+
+    try {
+        auto dir = path.parent_path();
+        if (!dir.empty() && !fs::exists(dir)) {
+            fs::create_directories(dir);
+        }
+
+        LOG((CLOG_NOTE "generating ssl certificate: %s", path.u8string().c_str()));
+        generate_pem_self_signed_cert(temp_path.u8string());
+        fs::rename(temp_path, path);
+    } catch (const std::exception& e) {
+        LOG((CLOG_ERR "could not generate ssl certificate: %s", e.what()));
+        std::error_code ignored;
+        fs::remove(temp_path, ignored);
+        return false;
+    }
+
+    if (!fs::is_regular_file(path)) {
+        LOG((CLOG_ERR "ssl certificate was not created: %s", path.u8string().c_str()));
+        return false;
+    }
+    return true;
+}
+
 void generate_pem_self_signed_cert(const std::string& path)
 {
     auto expiration_days = 365;
@@ -183,7 +283,14 @@ void generate_pem_self_signed_cert(const std::string& path)
     X509_gmtime_adj(X509_get_notAfter(cert), expiration_days * 24 * 3600);
     X509_set_pubkey(cert, private_key);
 
-    auto* name = X509_get_subject_name(cert);
+    // OpenSSL versions disagree about the return type: 3.0 declares
+    // X509_NAME *X509_get_subject_name(const X509 *), while later releases
+    // return a const pointer and add X509_getm_subject_name for the mutable
+    // case, which 3.0 does not have. Casting away the const covers both, and
+    // is honest here: `cert` was created a few lines up and is ours to modify.
+    // It only started mattering once Windows stopped linking the vendored
+    // OpenSSL 1.0.2, where no const overload existed.
+    auto* name = const_cast<X509_NAME*>(X509_get_subject_name(cert));
     X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
                                reinterpret_cast<const unsigned char *>("Barrier"), -1, -1, 0);
     X509_set_issuer_name(cert, name);

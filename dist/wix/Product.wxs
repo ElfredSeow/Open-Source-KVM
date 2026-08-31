@@ -59,8 +59,10 @@
 					<fire:FirewallException Id="ServerFirewallException" IgnoreFailure="yes" Name="$(var.Name)" Scope="any"/>
 				</File>
 				<File Source="$(var.BinPath)/barrierc.exe"/>
-				<File Source="$(var.OpenSSLBinPath)/libeay32.dll"/>
-				<File Source="$(var.OpenSSLBinPath)/ssleay32.dll"/>
+				<!-- OpenSSL 3.x runtime. The 1.0.x names (libeay32/ssleay32)
+				     went away with the vendored OpenSSL 1.0.2l copy. -->
+				<File Source="$(var.OpenSSLBinPath)/libssl-3-x64.dll"/>
+				<File Source="$(var.OpenSSLBinPath)/libcrypto-3-x64.dll"/>
 				<File Source="$(var.OpenSSLBinPath)/openssl.exe"/>
 				<File Source="$(var.ResPath)/openssl/barrier.conf"/>
 			</Component>

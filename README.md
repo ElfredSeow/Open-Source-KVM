@@ -1,6 +1,9 @@
 # Barrier
 
 Eliminate the barrier between your machines.
+
+**New here and just want it running? See the [Quick Start guide](QUICKSTART.md)** — download, extract, run, no coding or building required.
+
 Find [releases for windows and macOS here](https://github.com/debauchee/barrier/releases).
 Your distro probably already has barrier packaged for it, see [distro specific packages](#distro-specific-packages)
 below for a list. Alternatively, we also provide a [flatpak](https://github.com/flathub/com.github.debauchee.barrier)
@@ -74,6 +77,14 @@ Submit pull requests once you've polished up your patch and we'll review and pos
 
 Most pull requests will need to include a release note.
 See docs/newsfragments/README.md for documentation of how to do that.
+
+## Browser console
+
+There's also a zero-install way to connect *as a client*: a web page that speaks the Barrier protocol over WebSocket instead of a native `barrierc` binary. It removes the install step on the machine the operator sits at — nothing to download there, just a browser tab. It does not remove the need for a real `barriers` server: a browser tab is sandboxed and cannot inject keyboard or mouse events into its host OS, so whichever machine is sharing its input still runs the server binary from this repository, same as always.
+
+To use it, start the server with `--ws-listen` in addition to the usual config, copy the token it prints, and open the console page with that address and token. Because WebSocket isn't covered by the same-origin policy the way `fetch` is, the server enforces an origin allowlist and a connection token itself — see the docs below for what each defends against and how to configure them safely.
+
+Full setup, the security model, and a feature-by-feature comparison against the Qt GUI are in [doc/browser-console.md](doc/browser-console.md).
 
 ## Distro specific packages
 

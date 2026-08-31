@@ -23,7 +23,6 @@
 #include "base/Log.h"
 #include <cstring>
 
-size_t ClipboardChunk::s_expectedSize = 0;
 
 ClipboardChunk::ClipboardChunk(size_t size) :
     Chunk(size)
@@ -85,7 +84,7 @@ ClipboardChunk::end(ClipboardID id, UInt32 sequence)
 
 int
 ClipboardChunk::assemble(barrier::IStream* stream,
-                    String& dataCached,
+                    ClipboardReassembly* state,
                     ClipboardID& id,
                     UInt32& sequence)
 {
@@ -96,23 +95,31 @@ ClipboardChunk::assemble(barrier::IStream* stream,
         return kError;
     }
 
+    // The ID indexes `state`, so it has to be checked before it is used rather
+    // than at the end of the transfer as it used to be: the id arrives from the
+    // network and a value of, say, 200 would otherwise index well past the
+    // array on the very first chunk.
+    if (id >= kClipboardEnd) {
+        LOG((CLOG_ERR "clipboard transmission failed: invalid clipboard id %d", id));
+        return kError;
+    }
+
+    ClipboardReassembly& reassembly = state[id];
+
     if (mark == kDataStart) {
-        s_expectedSize = barrier::string::stringToSizeType(data);
+        reassembly.expected_size = barrier::string::stringToSizeType(data);
         LOG((CLOG_DEBUG "start receiving clipboard data"));
-        dataCached.clear();
+        reassembly.data.clear();
         return kStart;
     }
     else if (mark == kDataChunk) {
-        dataCached.append(data);
+        reassembly.data.append(data);
         return kNotFinish;
     }
     else if (mark == kDataEnd) {
-        // validate
-        if (id >= kClipboardEnd) {
-            return kError;
-        }
-        else if (s_expectedSize != dataCached.size()) {
-            LOG((CLOG_ERR "corrupted clipboard data, expected size=%d actual size=%d", s_expectedSize, dataCached.size()));
+        if (reassembly.expected_size != reassembly.data.size()) {
+            LOG((CLOG_ERR "corrupted clipboard data, expected size=%d actual size=%d",
+                 reassembly.expected_size, reassembly.data.size()));
             return kError;
         }
         return kFinish;

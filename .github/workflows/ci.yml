@@ -1,0 +1,298 @@
+name: CI
+
+# The single quality gate for the repository. Every other automation keys off
+# this workflow's conclusion:
+#   * dependabot-auto-merge.yml merges a Dependabot PR only after CI succeeds.
+#   * release.yml re-uses the same build commands to produce release artifacts.
+on:
+  push:
+    branches: [master]
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Keep the C++ side reproducible across the matrix.
+  CMAKE_BUILD_TYPE: Release
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Browser application: the zero-install deliverable. Everything a user
+  # actually runs on their own device is built and tested here.
+  # ---------------------------------------------------------------------------
+  web:
+    name: Web app (lint, typecheck, test, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm run test -- --run
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Assert the bundle is self-contained
+        # The whole premise of the app is that a user downloads nothing and the
+        # page pulls nothing from third parties at runtime. Fail loudly if a
+        # remote origin ever creeps into the built output.
+        run: |
+          # -P only: combining -E with -P makes grep exit with "conflicting
+          # matchers", which an if-statement reads as "no matches" and the gate
+          # silently passes on everything.
+          if grep -rInP 'https?://(?!localhost|127\.0\.0\.1)[a-z0-9.-]+' dist --include='*.js' --include='*.css' --include='*.html' \
+             | grep -vE 'w3\.org|schema\.org|github\.com/ElfredSeow|gnu\.org' ; then
+            echo "::error::Built bundle references an external origin; the app must be fully self-contained."
+            exit 1
+          fi
+          echo "Bundle is self-contained."
+
+      - name: Upload web bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # Native core (barriers / barrierc / libs) plus the C++ unit test suite.
+  # The GUI is deliberately excluded here: it is the component the browser app
+  # replaces, and its Qt/Bonjour dependencies are the least portable part of
+  # the build. It is still built on Linux by the `native-gui` job below.
+  # ---------------------------------------------------------------------------
+  native:
+    name: Core ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux (gcc)
+            os: ubuntu-latest
+          - name: macOS (clang)
+            os: macos-latest
+          - name: Windows (msvc)
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            xorg-dev libx11-dev libxtst-dev libxinerama-dev libxrandr-dev libxi-dev \
+            libssl-dev libcurl4-openssl-dev libavahi-compat-libdnssd-dev
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: |
+          brew update --quiet
+          brew install ninja openssl@3 || true
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+
+      - name: Install Windows dependencies
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # The tree used to vendor OpenSSL 1.0.2l binaries (EOL since 2019).
+          # CI now supplies a supported OpenSSL 3.x instead.
+          choco install openssl --no-progress --yes
+          $root = 'C:\Program Files\OpenSSL-Win64'
+          if (-not (Test-Path $root)) { $root = 'C:\Program Files\OpenSSL' }
+          if (-not (Test-Path $root)) { throw "OpenSSL not found after install" }
+          "OPENSSL_ROOT_DIR=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=${{ env.CMAKE_BUILD_TYPE }}
+          -DBARRIER_BUILD_GUI=OFF
+          -DBARRIER_BUILD_INSTALLER=OFF
+          -DBARRIER_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Unit tests
+        # The suite touches platform screen code, so Linux needs a display.
+        run: |
+          if [ "${RUNNER_OS}" = "Linux" ]; then
+            sudo apt-get install -y --no-install-recommends xvfb
+            xvfb-run -a ./build/bin/unittests
+          else
+            ./build/bin/unittests
+          fi
+        shell: bash
+
+      - name: Upload core binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-${{ runner.os }}
+          path: |
+            build/bin/barrier*
+          if-no-files-found: warn
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # The legacy Qt desktop GUI. Kept building so the browser migration stays
+  # additive and nobody is stranded, but only on the platform where its
+  # dependency set is dependable.
+  # ---------------------------------------------------------------------------
+  native-gui:
+    name: Legacy Qt GUI (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            xorg-dev libx11-dev libxtst-dev libxinerama-dev libxrandr-dev libxi-dev \
+            libssl-dev libcurl4-openssl-dev libavahi-compat-libdnssd-dev \
+            qtbase5-dev qttools5-dev qttools5-dev-tools
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DBARRIER_BUILD_GUI=ON
+          -DBARRIER_BUILD_INSTALLER=OFF
+          -DBARRIER_BUILD_TESTS=OFF
+
+      - name: Build
+        run: cmake --build build --parallel
+
+  # ---------------------------------------------------------------------------
+  # End-to-end: prove the browser app can actually drive a real barriers
+  # process over the WebSocket transport. This is the check that answers
+  # "does the app still function?" rather than "does it still compile?".
+  # ---------------------------------------------------------------------------
+  e2e:
+    name: End-to-end (browser <-> barriers)
+    runs-on: ubuntu-latest
+    needs: [web, native]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            xorg-dev libx11-dev libxtst-dev libxinerama-dev libxrandr-dev libxi-dev \
+            libssl-dev libcurl4-openssl-dev libavahi-compat-libdnssd-dev xvfb
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build barriers
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBARRIER_BUILD_GUI=OFF -DBARRIER_BUILD_INSTALLER=OFF -DBARRIER_BUILD_TESTS=OFF
+          cmake --build build --parallel
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Run end-to-end suite
+        working-directory: web
+        env:
+          BARRIERS_BIN: ${{ github.workspace }}/build/bin/barriers
+        run: xvfb-run -a npm run test:e2e
+
+  # ---------------------------------------------------------------------------
+  # Fast-failing supply-chain gate that runs on every PR (including Dependabot
+  # PRs, whose auto-merge depends on this workflow's overall conclusion).
+  # ---------------------------------------------------------------------------
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: npm audit (fails on high or critical)
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts
+          npm audit --audit-level=high
+
+      - name: Reject reintroduction of vendored EOL OpenSSL
+        run: |
+          if git ls-files | grep -qE '^ext/openssl/.*\.(dll|lib|exe)$'; then
+            echo "::error::Prebuilt OpenSSL binaries are committed again. Windows builds must use a supported OpenSSL from the toolchain, not a 2017 vendored copy."
+            exit 1
+          fi
+          echo "No vendored OpenSSL binaries in the tree."
+
+  # ---------------------------------------------------------------------------
+  # Single required status for branch protection: green here means every job
+  # above either passed or was intentionally skipped.
+  # ---------------------------------------------------------------------------
+  ci-ok:
+    name: CI OK
+    if: always()
+    needs: [web, native, native-gui, e2e, audit]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify no job failed
+        run: |
+          echo 'Results: ${{ toJSON(needs) }}'
+          if echo '${{ toJSON(needs) }}' | grep -q '"result": *"failure"'; then
+            echo "::error::At least one CI job failed."
+            exit 1
+          fi
+          if echo '${{ toJSON(needs) }}' | grep -q '"result": *"cancelled"'; then
+            echo "::error::At least one CI job was cancelled."
+            exit 1
+          fi
+          echo "All CI jobs passed."

@@ -1,0 +1,325 @@
+name: Release
+
+# Every green build of master produces a release. The trigger is the CI
+# workflow's *conclusion*, not the push itself, so a release can only ever be
+# cut from a commit whose full test matrix passed.
+on:
+  # Pushing a version tag releases exactly that tag, from whatever branch it
+  # points at. This is the route for a release candidate cut off a branch,
+  # and it works before the workflow exists on the default branch -- a tag
+  # push runs the workflow as it stands at the tag.
+  push:
+    tags: ['v[0-9]*']
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  # Safety net: a merge performed by GITHUB_TOKEN (for example the Dependabot
+  # auto-merge job) does not start a new CI run, so a commit could otherwise sit
+  # on master unreleased. This sweep releases any such commit, but only after
+  # confirming master's latest CI run was green.
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch or commit to release'
+        type: string
+        default: master
+      tag:
+        description: >-
+          Exact tag to publish (e.g. v2.5.0). Leave empty to compute the
+          next version normally. Use this to retry a tag whose publish step
+          failed after the tag itself was already pushed -- publish is
+          idempotent about the tag (it releases an existing one as-is) but
+          the version would otherwise be recomputed as a bump past it.
+        type: string
+        default: ''
+      prerelease:
+        description: 'Cut a release candidate (-rc.N), marked pre-release'
+        type: boolean
+        default: false
+      force:
+        description: 'Cut a release even if no new commits are detected'
+        type: boolean
+        default: false
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  decide:
+    name: Decide next version
+    if: >-
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'schedule' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'master' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      bump: ${{ steps.v.outputs.bump }}
+      previous_tag: ${{ steps.v.outputs.previous_tag }}
+      releasable: ${{ steps.v.outputs.releasable }}
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - name: Resolve commit
+        id: sha
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ]; then
+            # The tag names the commit, but it still has to be a commit CI has
+            # passed on: a tag is easy to push and a release nobody has tested
+            # is worse than no release.
+            head='${{ github.sha }}'
+            conclusion="$(gh run list --workflow=ci.yml --limit 40 \
+                            --json headSha,conclusion,status \
+                            --jq "[.[] | select(.headSha == \"$head\")][0].conclusion // \"none\"")"
+            echo "tag ${{ github.ref_name }} points at $head, latest CI conclusion: $conclusion"
+            if [ "$conclusion" != "success" ]; then
+              echo "::error::${{ github.ref_name }} points at a commit with no successful CI run."
+              exit 1
+            fi
+            echo "sha=$head" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            echo "sha=${{ github.event.workflow_run.head_sha }}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # schedule / workflow_dispatch: release the head of the requested ref
+          # (master unless asked otherwise), but only if the most recent CI run
+          # for that exact commit succeeded. A release nobody has tested is
+          # worse than no release.
+          ref="${{ inputs.ref || 'master' }}"
+          head="$(gh api "repos/$GH_REPO/commits/$ref" --jq '.sha')"
+          conclusion="$(gh run list --workflow=ci.yml --limit 40 \
+                          --json headSha,conclusion,status \
+                          --jq "[.[] | select(.headSha == \"$head\")][0].conclusion // \"none\"")"
+          echo "$ref head $head, latest CI conclusion: $conclusion"
+          if [ "$conclusion" != "success" ] && [ "${{ inputs.force || false }}" != "true" ]; then
+            echo "::notice::$ref head has no successful CI run; not releasing."
+            echo "sha=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "sha=$head" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.sha.outputs.sha != ''
+        with:
+          ref: ${{ steps.sha.outputs.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Compute version
+        id: v
+        if: steps.sha.outputs.sha != ''
+        env:
+          PRERELEASE: ${{ inputs.prerelease || false }}
+          FORCED_TAG: ${{ (github.event_name == 'push' && github.ref_name) || inputs.tag || '' }}
+        run: bash .github/scripts/next-version.sh
+
+      - name: Summary
+        if: steps.sha.outputs.sha != ''
+        run: |
+          {
+            echo "### Release decision"
+            echo ""
+            echo "| field | value |"
+            echo "| --- | --- |"
+            echo "| commit | \`${{ steps.sha.outputs.sha }}\` |"
+            echo "| previous tag | \`${{ steps.v.outputs.previous_tag }}\` |"
+            echo "| bump | ${{ steps.v.outputs.bump }} |"
+            echo "| new tag | \`${{ steps.v.outputs.tag }}\` |"
+            echo "| releasable | ${{ steps.v.outputs.releasable }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Package ${{ matrix.name }}
+    needs: decide
+    if: needs.decide.outputs.releasable == 'true' || inputs.force
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+            archive: tar.gz
+          - name: macos-arm64
+            os: macos-latest
+            archive: tar.gz
+          - name: windows-x86_64
+            os: windows-latest
+            archive: zip
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.decide.outputs.sha }}
+          submodules: recursive
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            xorg-dev libx11-dev libxtst-dev libxinerama-dev libxrandr-dev libxi-dev \
+            libssl-dev libcurl4-openssl-dev libavahi-compat-libdnssd-dev
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: |
+          brew update --quiet
+          brew install ninja openssl@3 || true
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+
+      - name: Install Windows dependencies
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install openssl --no-progress --yes
+          $root = 'C:\Program Files\OpenSSL-Win64'
+          if (-not (Test-Path $root)) { $root = 'C:\Program Files\OpenSSL' }
+          "OPENSSL_ROOT_DIR=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+
+      - name: Build
+        # The version is split into its components because that is what
+        # cmake/Version.cmake consumes; passing the whole string to a single
+        # variable left the binaries reporting the previous release's number.
+        run: |
+          IFS=. read -r v_major v_minor v_patch <<<"${{ needs.decide.outputs.version }}"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBARRIER_BUILD_GUI=OFF -DBARRIER_BUILD_INSTALLER=OFF -DBARRIER_BUILD_TESTS=OFF \
+            -DBARRIER_VERSION_MAJOR="$v_major" \
+            -DBARRIER_VERSION_MINOR="$v_minor" \
+            -DBARRIER_VERSION_PATCH="$v_patch"
+          cmake --build build --parallel
+        shell: bash
+
+      - name: Stage package
+        shell: bash
+        run: |
+          stage="open-source-kvm-${{ needs.decide.outputs.version }}-${{ matrix.name }}"
+          mkdir -p "dist-out/$stage"
+          cp build/bin/barrier* "dist-out/$stage/" 2>/dev/null || true
+          cp LICENSE README.md "dist-out/$stage/"
+          cp doc/barrier.conf.example "dist-out/$stage/" 2>/dev/null || true
+          ls -la "dist-out/$stage"
+          cd dist-out
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            7z a -tzip "../$stage.zip" "$stage" >/dev/null
+          else
+            tar czf "../$stage.tar.gz" "$stage"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: |
+            *.tar.gz
+            *.zip
+          if-no-files-found: error
+
+  web-bundle:
+    name: Package web app
+    needs: decide
+    if: needs.decide.outputs.releasable == 'true' || inputs.force
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.decide.outputs.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build
+        working-directory: web
+        env:
+          VITE_APP_VERSION: ${{ needs.decide.outputs.version }}
+        run: |
+          npm ci
+          npm run build
+      - name: Archive
+        run: |
+          tar czf "open-source-kvm-web-${{ needs.decide.outputs.version }}.tar.gz" -C web dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-web
+          path: '*.tar.gz'
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: [decide, build, web-bundle]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.decide.outputs.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: artifacts
+
+      - name: Generate release notes
+        run: |
+          bash .github/scripts/release-notes.sh \
+            "${{ needs.decide.outputs.previous_tag }}" \
+            "${{ needs.decide.outputs.tag }}" > NOTES.md
+          cat NOTES.md
+
+      - name: Checksums
+        working-directory: artifacts
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create tag and release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag='${{ needs.decide.outputs.tag }}'
+
+          git config user.name  'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+
+          # A tag-triggered run is releasing a tag that already exists.
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "$tag already exists; releasing it as-is"
+          else
+            git tag -a "$tag" -m "$tag"
+            git push origin "$tag"
+          fi
+
+          # Anything with a suffix (v2.5.0-rc.1) is a candidate, not a release.
+          prerelease=''
+          case "$tag" in *-*) prerelease='--prerelease' ;; esac
+
+          gh release create "$tag" \
+            --title "$tag" \
+            --notes-file NOTES.md \
+            $prerelease \
+            artifacts/*

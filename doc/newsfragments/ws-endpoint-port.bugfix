@@ -1,0 +1,3 @@
+The server now prints the browser console's WebSocket endpoint with its port.
+It previously named only the host, so the address it told you to use pointed
+at port 80 and never connected.

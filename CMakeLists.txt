@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-cmake_minimum_required (VERSION 3.4)
+cmake_minimum_required (VERSION 3.10)
 project (barrier C CXX)
 
 option (BARRIER_BUILD_GUI "Build the GUI" ON)
@@ -139,7 +139,21 @@ if (UNIX)
     endif()
 
     if (APPLE)
-        set (CMAKE_CXX_FLAGS "--sysroot ${CMAKE_OSX_SYSROOT} ${CMAKE_CXX_FLAGS} -DGTEST_USE_OWN_TR1_TUPLE=1")
+        # Only pass --sysroot when there is one to pass. CMAKE_OSX_SYSROOT is
+        # empty in a plain configure on current macOS, and "--sysroot" followed
+        # by nothing swallows the next argument instead, leaving the link with
+        # no sysroot at all: "ld: library 'c++' not found". CMake already
+        # applies CMAKE_OSX_SYSROOT itself when it is set, so this is belt and
+        # braces rather than the mechanism.
+        if (CMAKE_OSX_SYSROOT)
+            set (CMAKE_CXX_FLAGS "--sysroot ${CMAKE_OSX_SYSROOT} ${CMAKE_CXX_FLAGS}")
+        endif()
+
+        # gtest 1.14 has its own tuple handling; the old opt-in is only needed
+        # by the 1.6 copy this project used to vendor.
+        if (NOT BARRIER_USE_EXTERNAL_GTEST AND EXISTS "${CMAKE_SOURCE_DIR}/ext/gtest")
+            set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DGTEST_USE_OWN_TR1_TUPLE=1")
+        endif()
 
         find_library (lib_ScreenSaver ScreenSaver)
         find_library (lib_IOKit IOKit)
@@ -288,9 +302,16 @@ elseif (${CMAKE_SYSTEM_NAME} MATCHES "Windows")
     set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /MP /D _BIND_TO_CURRENT_VCLIBS_VERSION=1")
     set (CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /MD /O2 /Ob2")
 
-    list (APPEND libs Wtsapi32 Userenv Wininet comsuppw Shlwapi)
+    # Iphlpapi supplies GetAdaptersAddresses, used to report every address
+    # the WebSocket listener is reachable at.
+    list (APPEND libs Wtsapi32 Userenv Wininet comsuppw Shlwapi Iphlpapi)
 
     add_definitions (
+        # windows.h defines max and min as macros, which breaks any std::max or
+        # std::min written without parentheses -- create_fingerprint_randomart
+        # in SecureUtils.cpp among them. The macros are a compatibility relic
+        # and nothing here wants them.
+        /DNOMINMAX
         /DSYSAPI_WIN32=1
         /DWINAPI_MSWINDOWS=1
         /D_SILENCE_TR1_NAMESPACE_DEPRECATION_WARNING=1  # tr1 is used from gtest and gmock
@@ -307,20 +328,21 @@ include_directories("${CMAKE_SOURCE_DIR}/ext/gulrak-filesystem/include")
 #
 # OpenSSL
 #
-if (${CMAKE_SYSTEM_NAME} MATCHES "Windows")
-    set (OPENSSL_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/ext/openssl/windows)
-    if (CMAKE_SIZEOF_VOID_P EQUAL 8)
-        set (OPENSSL_ROOT "${OPENSSL_ROOT}/x64")
-    else()
-        set (OPENSSL_ROOT "${OPENSSL_ROOT}/x86")
-    endif()
+# Resolved through find_package so that OPENSSL_ROOT_DIR is honoured on every
+# platform. That matters for CI, which installs a supported OpenSSL and points
+# at it, and it replaces the copy of OpenSSL 1.0.2l (May 2017) that this tree
+# used to vendor under ext/openssl and link into every Windows build. That
+# branch has been end-of-life since December 2019 and carries a long list of
+# published vulnerabilities; shipping it was a standing liability.
+#
+find_package (OpenSSL)
 
-    include_directories (BEFORE SYSTEM ${OPENSSL_ROOT}/include)
-    set (OPENSSL_LIBS
-        ${OPENSSL_ROOT}/lib/libeay32.lib
-        ${OPENSSL_ROOT}/lib/ssleay32.lib
-    )
+if (OPENSSL_FOUND)
+    include_directories (BEFORE SYSTEM ${OPENSSL_INCLUDE_DIR})
+    set (OPENSSL_LIBS OpenSSL::SSL OpenSSL::Crypto)
 elseif (${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
+    # Fallbacks for macOS package managers that do not register with CMake.
+    # Reached only when find_package came up empty.
     find_program(APT_PROGRAM "apt")
     find_program(BREW_PROGRAM "brew")
     find_program(PORT_PROGRAM "port")
@@ -344,18 +366,8 @@ elseif (${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
             ${OPENSSL_ROOT}/lib/libcrypto.a
             z
         )
-    elseif (IS_DIRECTORY /usr/local/opt/openssl AND BREW_PROGRAM)
-        # brew
-        set (OPENSSL_ROOT /usr/local/opt/openssl)
-
-        include_directories (BEFORE SYSTEM ${OPENSSL_ROOT}/include)
-
-        set (OPENSSL_LIBS
-            ${OPENSSL_ROOT}/lib/libssl.a
-            ${OPENSSL_ROOT}/lib/libcrypto.a
-        )
     elseif (IS_DIRECTORY /opt/homebrew/opt/openssl AND BREW_PROGRAM)
-        # brew
+        # brew on Apple silicon
         set (OPENSSL_ROOT /opt/homebrew/opt/openssl)
 
         include_directories (BEFORE SYSTEM ${OPENSSL_ROOT}/include)
@@ -364,19 +376,27 @@ elseif (${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
             ${OPENSSL_ROOT}/lib/libssl.a
             ${OPENSSL_ROOT}/lib/libcrypto.a
         )
-    endif()
+    elseif (IS_DIRECTORY /usr/local/opt/openssl AND BREW_PROGRAM)
+        # brew on Intel
+        set (OPENSSL_ROOT /usr/local/opt/openssl)
 
-elseif (${CMAKE_SYSTEM_NAME} MATCHES "Linux")
-    set (OPENSSL_LIBS ssl crypto)
-else()
-    find_library (lib_ssl ssl)
-    find_library (lib_crypto crypto)
-    if (NOT lib_ssl)
-        message(FATAL_ERROR "openssl library not found")
-    elseif (NOT lib_crypto)
-        message(FATAL_ERROR "crypto library not found")
+        include_directories (BEFORE SYSTEM ${OPENSSL_ROOT}/include)
+
+        set (OPENSSL_LIBS
+            ${OPENSSL_ROOT}/lib/libssl.a
+            ${OPENSSL_ROOT}/lib/libcrypto.a
+        )
+    else()
+        message (FATAL_ERROR
+            "OpenSSL not found. Install it (brew install openssl@3) or set "
+            "-DOPENSSL_ROOT_DIR=<path>.")
     endif()
-    set (OPENSSL_LIBS ${lib_ssl} ${lib_crypto})
+else()
+    message (FATAL_ERROR
+        "OpenSSL not found. Install the OpenSSL development package for your "
+        "platform, or set -DOPENSSL_ROOT_DIR=<path>. On Windows, "
+        "\"choco install openssl\" followed by "
+        "-DOPENSSL_ROOT_DIR=\"C:/Program Files/OpenSSL-Win64\" works.")
 endif()
 
 #
@@ -384,7 +404,7 @@ endif()
 #
 macro (configure_files srcDir destDir)
     message (STATUS "Configuring directory ${destDir}")
-    make_directory (${destDir})
+    file (MAKE_DIRECTORY ${destDir})
 
     file (GLOB_RECURSE sourceFiles RELATIVE ${srcDir} ${srcDir}/*)
     file (GLOB_RECURSE templateFiles LIST_DIRECTORIES false RELATIVE ${srcDir} ${srcDir}/*.in)
@@ -394,7 +414,7 @@ macro (configure_files srcDir destDir)
         set (sourceFilePath ${srcDir}/${sourceFile})
         if (IS_DIRECTORY ${sourceFilePath})
             message (STATUS "Copying directory ${sourceFile}")
-            make_directory (${destDir}/${sourceFile})
+            file (MAKE_DIRECTORY ${destDir}/${sourceFile})
         else()
             message (STATUS "Copying file ${sourceFile}")
             configure_file (${sourceFilePath} ${destDir}/${sourceFile} COPYONLY)

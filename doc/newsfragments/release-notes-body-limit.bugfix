@@ -1,0 +1,11 @@
+Publishing the first release failed: with no previous tag, the release notes
+generator walked this project's entire commit history back to its origin as
+a single unbounded range, producing a body over 268,000 characters against
+GitHub's 125,000-character limit. The "Other changes" section (commits that
+predate this project's use of conventional commits) is now capped with a
+summary of what was left out, and the whole body is truncated as a second,
+independent safeguard if it is ever still too large.
+
+`workflow_dispatch` also gained a `tag` input, to retry publishing a tag
+that already exists (as this one did) without recomputing the version as a
+bump past it.

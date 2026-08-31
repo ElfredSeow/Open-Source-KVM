@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="Browser console for Open-Source-KVM. Connects to a Barrier host over WebSocket with nothing installed locally."
+    />
+    <title>Open-Source-KVM Console</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='26' font-size='26'%3E%E2%8C%A8%3C/text%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="app-header">
+      <h1>Open-Source-KVM</h1>
+      <p class="tagline">
+        Browser console &mdash; nothing to install on this device
+      </p>
+      <span class="version" id="version"></span>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="Sections">
+      <button role="tab" id="tab-connect" aria-controls="panel-connect" aria-selected="true">
+        Connect
+      </button>
+      <button role="tab" id="tab-session" aria-controls="panel-session" aria-selected="false">
+        Session
+      </button>
+      <button role="tab" id="tab-config" aria-controls="panel-config" aria-selected="false">
+        Configuration
+      </button>
+      <button role="tab" id="tab-log" aria-controls="panel-log" aria-selected="false">
+        Protocol log
+      </button>
+    </nav>
+
+    <main id="main">
+      <section id="panel-connect" role="tabpanel" aria-labelledby="tab-connect">
+        <form id="connect-form" autocomplete="off">
+          <div class="field">
+            <label for="address">Server address</label>
+            <input
+              id="address"
+              name="address"
+              type="text"
+              placeholder="192.168.1.10:24801"
+              required
+            />
+            <p class="hint">
+              Host and port of the server&rsquo;s <code>--ws-listen</code> endpoint.
+            </p>
+          </div>
+
+          <div class="field">
+            <label for="screen-name">Screen name</label>
+            <input id="screen-name" name="screen-name" type="text" required />
+            <p class="hint">
+              Must match a screen in the server&rsquo;s configuration, or the server
+              refuses the connection.
+            </p>
+          </div>
+
+          <div class="field">
+            <label for="token">Connection token</label>
+            <input id="token" name="token" type="password" placeholder="printed by the server at startup" />
+            <p class="hint">
+              Leave empty only if the server was started with
+              <code>--ws-no-token</code>.
+            </p>
+          </div>
+
+          <div class="field field-inline">
+            <input id="secure" name="secure" type="checkbox" />
+            <label for="secure">Use TLS (<code>wss://</code>)</label>
+          </div>
+
+          <div class="actions">
+            <button type="submit" id="connect">Connect</button>
+            <button type="button" id="disconnect" disabled>Disconnect</button>
+          </div>
+
+          <p class="status" id="status" role="status" aria-live="polite">Not connected.</p>
+          <p class="error" id="error" role="alert" hidden></p>
+        </form>
+      </section>
+
+      <section id="panel-session" role="tabpanel" aria-labelledby="tab-session" hidden>
+        <dl class="summary">
+          <div><dt>State</dt><dd id="session-phase">idle</dd></div>
+          <div><dt>Screen</dt><dd id="session-screen">&mdash;</dd></div>
+          <div><dt>Cursor</dt><dd id="session-cursor">&mdash;</dd></div>
+          <div><dt>Packets in</dt><dd id="session-in">0</dd></div>
+          <div><dt>Packets out</dt><dd id="session-out">0</dd></div>
+        </dl>
+
+        <h2>Options set by the server</h2>
+        <table class="options">
+          <thead>
+            <tr><th scope="col">Option</th><th scope="col">Value</th></tr>
+          </thead>
+          <tbody id="options-body">
+            <tr class="placeholder"><td colspan="2">None received yet.</td></tr>
+          </tbody>
+        </table>
+
+        <h2>Last input received</h2>
+        <p class="hint">
+          Input arrives while the server has moved the cursor onto this screen. A
+          browser tab cannot inject these events into this computer&rsquo;s
+          operating system, so they are shown rather than applied.
+        </p>
+        <ul class="events" id="events">
+          <li class="placeholder">Nothing yet.</li>
+        </ul>
+      </section>
+
+      <section id="panel-config" role="tabpanel" aria-labelledby="tab-config" hidden>
+        <p class="hint">
+          Edit a <code>barrier.conf</code> here. Validation uses the same grammar
+          the server enforces, and runs entirely in this page &mdash; nothing is
+          uploaded and no server needs to be running.
+        </p>
+
+        <div class="log-controls">
+          <label class="button-like" for="config-file">Load a file</label>
+          <input id="config-file" type="file" accept=".conf,text/plain" />
+          <button type="button" id="config-format" disabled>Tidy up</button>
+          <button type="button" id="config-copy" disabled>Copy</button>
+          <button type="button" id="config-download" disabled>Download</button>
+        </div>
+
+        <label class="visually-hidden" for="config-text">Configuration file</label>
+        <textarea id="config-text" spellcheck="false" rows="20"></textarea>
+
+        <p class="status" id="config-status" role="status" aria-live="polite"></p>
+
+        <div id="config-summary"></div>
+      </section>
+
+      <section id="panel-log" role="tabpanel" aria-labelledby="tab-log" hidden>
+        <div class="log-controls">
+          <button type="button" id="clear-log">Clear</button>
+          <label class="field-inline">
+            <input type="checkbox" id="follow-log" checked />
+            Follow
+          </label>
+        </div>
+        <ol class="log" id="log" aria-live="off"></ol>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,109 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  schedule:
+    # Weekly, so newly published queries are applied to code that has not changed.
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze ${{ matrix.language }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      security-events: write
+      packages: read
+      actions: read
+      checks: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: c-cpp
+            build-mode: manual
+          - language: javascript-typescript
+            build-mode: none
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # GitHub refuses CodeQL results from a workflow while "default setup" is
+      # enabled for the repository, and the action reports that as a plain
+      # configuration error partway through the run. Detect it up front and say
+      # so, rather than leaving a permanently red check whose log does not
+      # explain itself.
+      #
+      # Advanced setup is the one worth keeping for this project: default setup
+      # cannot build the C++ tree, so it only ever analyses the TypeScript.
+      # Turn it off under Settings -> Code security -> Code scanning.
+      - name: Check for a conflicting default setup
+        id: preflight
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          # The obvious question -- repos/{repo}/code-scanning/default-setup --
+          # needs admin rights that GITHUB_TOKEN does not have, so ask a
+          # question it can answer instead. Default setup names its checks
+          # "Analyze (language)" with parentheses; this workflow's matrix names
+          # them "Analyze language" without. If a parenthesised one is present
+          # on this commit, default setup is running and will reject anything
+          # this workflow uploads.
+          names="$(gh api "repos/$GH_REPO/commits/$SHA/check-runs?per_page=100" \
+                     --jq '.check_runs[].name' 2>/dev/null || true)"
+          echo "checks on $SHA:"
+          echo "$names" | sed 's/^/  /'
+
+          if echo "$names" | grep -qE '^Analyze \('; then
+            echo "::warning::CodeQL default setup is enabled for this repository. Its results and this workflow's cannot coexist, so this run is skipped. To use this workflow instead -- it applies the security-extended and security-and-quality suites and builds the C++ tree with the project's own CMake invocation -- disable default setup under Settings > Code security > Code scanning."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Initialize CodeQL
+        if: steps.preflight.outputs.skip != 'true'
+        uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended,security-and-quality
+
+      - name: Install C/C++ build dependencies
+        if: matrix.language == 'c-cpp' && steps.preflight.outputs.skip != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            xorg-dev libx11-dev libxtst-dev libxinerama-dev libxrandr-dev libxi-dev \
+            libssl-dev libcurl4-openssl-dev libavahi-compat-libdnssd-dev
+
+      - name: Build C/C++
+        if: matrix.language == 'c-cpp' && steps.preflight.outputs.skip != 'true'
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBARRIER_BUILD_GUI=OFF -DBARRIER_BUILD_INSTALLER=OFF -DBARRIER_BUILD_TESTS=OFF
+          cmake --build build --parallel
+
+      - name: Perform CodeQL analysis
+        if: steps.preflight.outputs.skip != 'true'
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: /language:${{ matrix.language }}

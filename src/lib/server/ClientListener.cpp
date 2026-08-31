@@ -37,6 +37,12 @@ ClientListener::ClientListener(const NetworkAddress& address,
                 ISocketFactory* socketFactory,
                 IEventQueue* events,
                                ConnectionSecurityLevel security_level) :
+    // m_listen must be null before the try block below: if createListen()
+    // throws -- which it does whenever the socket cannot be created, for
+    // instance when the address family is unavailable -- the catch handler runs
+    // cleanupListenSocket(), and an indeterminate pointer there turns a
+    // recoverable "cannot listen" into a segfault at startup.
+    m_listen(nullptr),
     m_socketFactory(socketFactory),
     m_server(NULL),
     m_events(events),
@@ -238,6 +244,7 @@ void
 ClientListener::cleanupListenSocket()
 {
     delete m_listen;
+    m_listen = nullptr;
 }
 
 void

@@ -29,6 +29,9 @@
 #include "barrier/ServerArgs.h"
 #include "net/SocketMultiplexer.h"
 #include "net/TCPSocketFactory.h"
+#include "net/WebSocketSocketFactory.h"
+#include "net/WebSocketHandshake.h"
+#include "net/LocalInterfaces.h"
 #include "net/XSocket.h"
 #include "arch/Arch.h"
 #include "base/EventQueue.h"
@@ -62,6 +65,8 @@
 #include <stdio.h>
 #include <fstream>
 #include <sstream>
+#include <string>
+#include <vector>
 
 //
 // ServerApp
@@ -144,6 +149,7 @@ ServerApp::help()
            << "Usage: " << args().m_exename
            << " [--address <address>]"
            << " [--config <pathname>]"
+           << " [--ws-listen [<address>]]"
            << WINAPI_ARGS << HELP_SYS_ARGS << HELP_COMMON_ARGS << "\n"
            << "\n"
            << "Options:\n"
@@ -152,6 +158,22 @@ ServerApp::help()
            << HELP_COMMON_INFO_1
            << "      --disable-client-cert-checking disable client SSL certificate \n"
               "                                     checking (deprecated)\n"
+           << "      --ws-listen [<address>]\n"
+              "                             also listen for browser clients, speaking the\n"
+              "                             Barrier protocol over WebSocket, so the browser\n"
+              "                             console connects without anything installed.\n"
+              "                             Give a host:port, a bare port, or nothing at\n"
+              "                             all: with no address (or \"auto\") the listener\n"
+              "                             binds every interface on the default port and\n"
+              "                             the addresses it can be reached at are printed.\n"
+           << "      --ws-allow-origin <origin>\n"
+              "                             only accept browser connections whose Origin\n"
+              "                             matches. May be given more than once.\n"
+           << "      --ws-token <token>     require browsers to present this token. One is\n"
+              "                             generated and printed if this is omitted.\n"
+           << "      --ws-no-token          accept browser connections without a token.\n"
+              "                             Any page the user visits can then drive this\n"
+              "                             machine; use only on a trusted network.\n"
            << WINAPI_INFO << HELP_SYS_INFO << HELP_COMMON_INFO_2 << "\n"
            << "Default options are marked with a *\n"
            << "\n"
@@ -349,6 +371,8 @@ ServerApp::stopServer()
 {
     if (m_serverState == kStarted) {
         closeServer(m_server);
+        closeClientListener(m_ws_listener);
+        m_ws_listener = nullptr;
         closeClientListener(m_listener);
         m_server      = NULL;
         m_listener    = NULL;
@@ -570,6 +594,11 @@ ServerApp::startServer()
         listener->setServer(m_server);
         m_server->setListener(listener);
         m_listener = listener;
+
+        m_ws_listener = openWebSocketListener();
+        if (m_ws_listener != nullptr) {
+            m_ws_listener->setServer(m_server);
+        }
         updateStatus();
 
         // using CLOG_PRINT here allows the GUI to see that the server is started
@@ -580,12 +609,16 @@ ServerApp::startServer()
     }
     catch (XSocketAddressInUse& e) {
         LOG((CLOG_ERR "cannot listen for clients: %s", e.what()));
+        closeClientListener(m_ws_listener);
+        m_ws_listener = nullptr;
         closeClientListener(listener);
         updateStatus(String("cannot listen for clients: ") + e.what());
         retryTime = 1.0;
     }
     catch (XBase& e) {
         LOG((CLOG_CRIT "failed to start server: %s", e.what()));
+        closeClientListener(m_ws_listener);
+        m_ws_listener = nullptr;
         closeClientListener(listener);
         return false;
     }
@@ -678,6 +711,109 @@ ServerApp::openClientListener(const NetworkAddress& address)
             this, &ServerApp::handleClientConnected, listen));
 
     return listen;
+}
+
+ClientListener*
+ServerApp::openWebSocketListener()
+{
+    if (!args().ws_listen_enabled) {
+        return nullptr;
+    }
+
+    barrier::websocket::HandshakeConfig ws_config;
+    ws_config.allowed_origins.assign(args().ws_allowed_origins.begin(),
+                                     args().ws_allowed_origins.end());
+    ws_config.auth_token = args().ws_token;
+
+    if (ws_config.auth_token.empty() && !args().ws_allow_no_token) {
+        // Default to an authenticated listener. A WebSocket is not covered by
+        // the same-origin policy, so an open listener means any page the user
+        // visits can drive this machine's keyboard and mouse.
+        ws_config.auth_token = barrier::websocket::generate_token();
+        if (ws_config.auth_token.empty()) {
+            LOG((CLOG_CRIT "cannot generate a WebSocket connection token; "
+                           "refusing to start an unauthenticated listener. "
+                           "Pass --ws-token or --ws-no-token explicitly."));
+            return nullptr;
+        }
+    }
+
+    // An all-digit spec is a port on its own. NetworkAddress would otherwise
+    // read it as a hostname -- there is no colon to split on -- and fail to
+    // resolve it, so "--ws-listen 24801" would not start.
+    String spec = args().ws_listen_address;
+    if (!spec.empty() && spec.find_first_not_of("0123456789") == String::npos) {
+        spec = ":" + spec;
+    }
+
+    NetworkAddress address(spec, kDefaultPort + 1);
+    address.resolve();
+
+    ClientListener* listen = new ClientListener(
+        address,
+        new WebSocketSocketFactory(m_events, getSocketMultiplexer(), ws_config),
+        m_events, ConnectionSecurityLevel::PLAINTEXT);
+
+    m_events->adoptHandler(
+        m_events->forClientListener().connected(), listen,
+        new TMethodEventJob<ServerApp>(
+            this, &ServerApp::handleClientConnected, listen));
+
+    reportWebSocketEndpoints(address, ws_config.auth_token);
+    return listen;
+}
+
+void
+ServerApp::reportWebSocketEndpoints(const NetworkAddress& address,
+                                    const std::string& auth_token)
+{
+    const int port = address.getPort();
+
+    // An empty hostname is the wildcard: the listener accepts on every
+    // interface, so every interface's address is a valid thing to type into
+    // the console. Reporting only "0.0.0.0" would be useless.
+    const bool wildcard = address.getHostname().empty();
+
+    std::vector<std::string> endpoints;
+    bool reachable_off_host = false;
+
+    if (wildcard) {
+        for (const auto& iface : barrier::local_network_addresses()) {
+            endpoints.push_back(barrier::format_endpoint(iface, port));
+            if (!iface.is_loopback) {
+                reachable_off_host = true;
+            }
+        }
+    }
+
+    if (endpoints.empty()) {
+        // Either a specific address was asked for, or the interface list came
+        // back empty (an unsupported platform, or a container with none up).
+        // getHostname() carries no port, so it is always paired with
+        // getPort(): a URL without one sends the browser to port 80.
+        const std::string host = wildcard ? "127.0.0.1" : address.getHostname();
+        endpoints.push_back(host + ":" + std::to_string(port));
+        reachable_off_host = !wildcard && host != "127.0.0.1" && host != "localhost";
+    }
+
+    LOG((CLOG_PRINT "listening for browser clients on port %d", port));
+    for (const auto& endpoint : endpoints) {
+        LOG((CLOG_PRINT "  reachable at %s", endpoint.c_str()));
+    }
+
+    if (!auth_token.empty()) {
+        LOG((CLOG_PRINT "browser connection token: %s", auth_token.c_str()));
+        LOG((CLOG_PRINT "open the console, enter one of the addresses above as "
+                        "the server address, and paste the token"));
+    } else {
+        LOG((CLOG_PRINT "open the console and enter one of the addresses above "
+                        "as the server address"));
+        if (reachable_off_host) {
+            LOG((CLOG_WARN "this listener needs no token and is reachable from "
+                           "your network: anyone who can reach it can drive "
+                           "this machine's keyboard and mouse"));
+        }
+    }
 }
 
 Server*

@@ -28,6 +28,22 @@ namespace barrier {
 class IStream;
 };
 
+/*!
+Reassembly state for one clipboard's chunked transfer.
+
+There is one of these per clipboard ID per connection. It used to be a pair of
+statics -- a function-local \c dataCached and ClipboardChunk::s_expectedSize --
+which meant every connected client and both clipboard IDs shared a single
+buffer. Two transfers overlapping in time, which is the normal case on X11
+where the clipboard and the primary selection are sent as separate streams,
+corrupted each other and clipboard sync silently stopped working until the
+process was restarted.
+*/
+struct ClipboardReassembly {
+    String data;
+    size_t expected_size = 0;
+};
+
 class ClipboardChunk : public Chunk {
 public:
     ClipboardChunk(size_t size);
@@ -45,16 +61,17 @@ public:
     static ClipboardChunk*
                         end(ClipboardID id, UInt32 sequence);
 
+    /*!
+    Reads one chunk and folds it into \p state, which must have at least
+    \c kClipboardEnd entries. The entry it touches is chosen by the clipboard
+    ID in the message, so a caller holding one array per connection keeps
+    concurrent transfers apart.
+    */
     static int            assemble(
                             barrier::IStream* stream,
-                            String& dataCached,
+                            ClipboardReassembly* state,
                             ClipboardID& id,
                             UInt32& sequence);
 
     static void            send(barrier::IStream* stream, void* data);
-
-    static size_t        getExpectedSize() { return s_expectedSize; }
-
-private:
-    static size_t        s_expectedSize;
 };

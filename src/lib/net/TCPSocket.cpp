@@ -72,6 +72,32 @@ TCPSocket::TCPSocket(IEventQueue* events, SocketMultiplexer* socketMultiplexer, 
     setJob(newJob());
 }
 
+TCPSocket::TCPSocket(IEventQueue* events, SocketMultiplexer* socketMultiplexer, ArchSocket socket,
+                     DeferServicing) :
+    IDataSocket(events),
+    m_events(events),
+    m_mutex(),
+    m_socket(socket),
+    m_flushed(&m_mutex, true),
+    m_socketMultiplexer(socketMultiplexer)
+{
+    assert(m_socket != NULL);
+
+    LOG((CLOG_DEBUG "Opening new socket: %08X", m_socket));
+
+    // Same as above, minus the setJob(): the subclass calls beginServicing()
+    // once its own members exist.
+    init();
+    onConnected();
+}
+
+void TCPSocket::beginServicing()
+{
+    // No lock: nothing else can reach this socket until addSocket() publishes
+    // it, which is exactly what this call does. Matches the other constructor.
+    setJob(newJob());
+}
+
 TCPSocket::~TCPSocket()
 {
     try {
