@@ -47,23 +47,21 @@ below for exactly what that leaves out.
    browser console's own default form value. Pass an explicit port if you
    want a different one.
 
-2. On startup the server prints the address it is listening on and, unless
-   you disabled authentication, a random token. **The log line prints only
-   the host, not the port** — `openWebSocketListener()` builds it from
-   `NetworkAddress::getHostname()`, which returns just the parsed hostname
-   with no port appended (`src/lib/net/NetworkAddress.cpp:199-201`,
-   `src/lib/barrier/ServerApp.cpp:747-753`). So for
-   `--ws-listen 127.0.0.1:24801` you will actually see:
+2. On startup the server prints the endpoint it is listening on and, unless
+   you disabled authentication, a random token. For
+   `--ws-listen 127.0.0.1:24801`:
 
    ```
-   listening for browser clients on ws://127.0.0.1
+   listening for browser clients on ws://127.0.0.1:24801
    browser connection token: <random>
-   open the console and connect to ws://127.0.0.1/?token=<random>
+   open the console, enter 127.0.0.1:24801 as the server address, and paste the token above
    ```
 
-   The last line is missing its port. Append whatever port you passed to
-   `--ws-listen` (or the `kDefaultPort + 1` fallback from step 1) before
-   using that URL — pasted as printed, it will not connect.
+   The address is printed in the form the console's **Server address** field
+   expects, so it can be copied across as-is. (`getHostname()` carries no
+   port, so `openWebSocketListener()` pairs it with `getPort()`; an earlier
+   revision printed the host alone and sent the browser to port 80. The
+   end-to-end suite asserts the port is present.)
 
    That token is a bearer secret, generated fresh each run
    (`barrier::websocket::generate_token()`,

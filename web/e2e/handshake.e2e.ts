@@ -171,6 +171,15 @@ afterAll(() => {
 });
 
 describe('browser client against a real barriers', () => {
+  // The address the server prints is what a person types into the console's
+  // "Server address" field, so it has to carry the port. It once named only
+  // the host, sending the browser to port 80.
+  it('advertises the WebSocket endpoint with its port', () => {
+    const log = serverLog.join('');
+    expect(log).toContain(`listening for browser clients on ws://127.0.0.1:${wsPort}`);
+    expect(log).toContain(`enter 127.0.0.1:${wsPort} as the server address`);
+  });
+
   it('completes the Barrier handshake over WebSocket', async () => {
     const socket = new WebSocket(`ws://127.0.0.1:${wsPort}/`);
     socket.binaryType = 'arraybuffer';

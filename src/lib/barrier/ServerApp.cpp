@@ -64,6 +64,7 @@
 #include <stdio.h>
 #include <fstream>
 #include <sstream>
+#include <string>
 
 //
 // ServerApp
@@ -744,12 +745,20 @@ ServerApp::openWebSocketListener()
         new TMethodEventJob<ServerApp>(
             this, &ServerApp::handleClientConnected, listen));
 
-    LOG((CLOG_PRINT "listening for browser clients on ws://%s", address.getHostname().c_str()));
+    // getHostname() carries no port, so it is always paired with getPort()
+    // here: a URL without one sends the browser to port 80.
+    const std::string endpoint =
+        address.getHostname() + ":" + std::to_string(address.getPort());
+
+    LOG((CLOG_PRINT "listening for browser clients on ws://%s", endpoint.c_str()));
     if (!ws_config.auth_token.empty()) {
         LOG((CLOG_PRINT "browser connection token: %s", ws_config.auth_token.c_str()));
-        LOG((CLOG_PRINT "open the console and connect to "
-                        "ws://%s/?token=%s",
-             address.getHostname().c_str(), ws_config.auth_token.c_str()));
+        LOG((CLOG_PRINT "open the console, enter %s as the server address, and "
+                        "paste the token above",
+             endpoint.c_str()));
+    } else {
+        LOG((CLOG_PRINT "open the console and enter %s as the server address",
+             endpoint.c_str()));
     }
     return listen;
 }
